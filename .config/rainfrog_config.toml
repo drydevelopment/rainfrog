@@ -7,6 +7,21 @@ autocomplete_debounce_ms = 100
 autocomplete_trigger_len = 1
 autopairs_enabled = true
 
+[formatter]
+engine = "sqlformat"
+command = ""
+timeout_ms = 15000
+working_dir = ""
+indent = "spaces"
+indent_width = 2
+uppercase = true
+dialect = ""
+joins_as_top_level = true
+lines_between_queries = 1
+inline = false
+max_inline_block = 50
+format_on_execute = false
+
 [db]
 # you can add frequently used database connections here. example:
 # dev-postgres = { host = "localhost", driver = "postgres", port = 5499, database = "rainfrog", username = "root" }
@@ -39,6 +54,7 @@ autopairs_enabled = true
 "<F6>" = "RequestExternalEditor"
 "<F5>" = "SubmitEditorQuery"
 "<F7>" = "SubmitEditorQueryBypassParser"
+"<F8>" = "FormatQuery"
 "<Alt-1>" = "FocusMenu"
 "<Alt-2>" = "FocusEditor"
 "<Alt-3>" = "FocusData"

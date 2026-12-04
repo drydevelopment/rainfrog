@@ -49,6 +49,19 @@ pub enum Action {
   TriggerCompletion,
   RequestExternalEditor,
   EditQueryExternally(Vec<String>),
+  FormatQuery, // keybinding unit action (TOML: "FormatQuery")
+  RequestFormatQuery {
+    lines: Vec<String>,
+    generation: u64,
+  }, // Editor → App (not bindable)
+  ApplyFormattedQuery {
+    lines: Vec<String>,
+    generation: u64,
+  }, // App → Editor
+  FormatQueryFailed {
+    message: String,
+    generation: u64,
+  }, // App + Editor
   Query(Vec<String>, bool, bool), // (query_lines, execution_confirmed, bypass_parser)
   MenuPreview(MenuPreview, MenuTarget), // (preview, target)
   QueryToEditor(Vec<String>),

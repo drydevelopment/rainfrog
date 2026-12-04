@@ -114,6 +114,11 @@ impl Vim {
     Ok(())
   }
 
+  #[cfg(test)]
+  pub(crate) fn has_action_handler(&self) -> bool {
+    self.command_tx.is_some()
+  }
+
   pub fn transition(&self, input: Input, textarea: &mut TextArea<'_>) -> Transition {
     if input.key == Key::Null {
       return Transition::Nop;

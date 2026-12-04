@@ -11,6 +11,7 @@ pub mod config;
 pub mod database;
 pub mod external_editor;
 pub mod focus;
+pub mod formatter;
 pub mod keyring;
 pub mod popups;
 pub mod tui;
