@@ -92,6 +92,99 @@ pub struct DatabaseConnection {
   pub enable_cleartext_plugin: Option<bool>,
 }
 
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FormatterEngine {
+  #[default]
+  Sqlformat,
+  Command,
+  Sqruff,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum IndentStyle {
+  #[default]
+  Spaces,
+  Tabs,
+}
+
+fn default_timeout_ms() -> u64 {
+  15_000
+}
+
+fn default_indent_width() -> u8 {
+  2
+}
+
+fn default_true() -> bool {
+  true
+}
+
+fn default_lines_between() -> u8 {
+  1
+}
+
+fn default_max_inline_block() -> usize {
+  50
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub struct FormatterConfig {
+  #[serde(default)]
+  pub engine: FormatterEngine,
+  #[serde(default)]
+  pub command: String,
+  #[serde(default = "default_timeout_ms")]
+  pub timeout_ms: u64,
+  #[serde(default)]
+  pub working_dir: String,
+  #[serde(default)]
+  pub indent: IndentStyle,
+  #[serde(default = "default_indent_width")]
+  pub indent_width: u8,
+  #[serde(default = "default_true")]
+  pub uppercase: bool,
+  #[serde(default)]
+  pub dialect: String,
+  #[serde(default = "default_true")]
+  pub joins_as_top_level: bool,
+  #[serde(default = "default_lines_between")]
+  pub lines_between_queries: u8,
+  #[serde(default)]
+  pub inline: bool,
+  #[serde(default = "default_max_inline_block")]
+  pub max_inline_block: usize,
+  #[serde(default)]
+  pub max_inline_arguments: Option<usize>,
+  #[serde(default)]
+  pub max_inline_top_level: Option<usize>,
+  #[serde(default)]
+  pub format_on_execute: bool,
+}
+
+impl Default for FormatterConfig {
+  fn default() -> Self {
+    Self {
+      engine: FormatterEngine::Sqlformat,
+      command: String::new(),
+      timeout_ms: default_timeout_ms(),
+      working_dir: String::new(),
+      indent: IndentStyle::Spaces,
+      indent_width: default_indent_width(),
+      uppercase: true,
+      dialect: String::new(),
+      joins_as_top_level: true,
+      lines_between_queries: default_lines_between(),
+      inline: false,
+      max_inline_block: default_max_inline_block(),
+      max_inline_arguments: None,
+      max_inline_top_level: None,
+      format_on_execute: false,
+    }
+  }
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 pub struct Config {
   #[serde(default, flatten)]
@@ -104,6 +197,8 @@ pub struct Config {
   pub settings: Settings,
   #[serde(default)]
   pub db: HashMap<String, DatabaseConnection>,
+  #[serde(default)]
+  pub formatter: FormatterConfig,
 }
 
 impl StructuredConnection {
@@ -680,5 +775,68 @@ mod tests {
         .any(|a| matches!(a, Action::IncreaseSectionSize | Action::DecreaseSectionSize)),
       "popup must not have resize bindings"
     );
+  }
+
+  #[test]
+  fn embedded_config_formatter_matches_default() {
+    let config: Config = toml::from_str(CONFIG).unwrap();
+    assert_eq!(config.formatter, FormatterConfig::default());
+    assert_eq!(
+      config.keybindings.get(&Focus::Editor).unwrap().get(&parse_key_sequence("<F8>").unwrap()),
+      Some(&Action::FormatQuery)
+    );
+  }
+
+  #[test]
+  fn partial_formatter_table_fills_serde_defaults() {
+    let config: Config = toml::from_str(
+      r#"
+        [formatter]
+        uppercase = false
+      "#,
+    )
+    .unwrap();
+    assert_eq!(config.formatter.uppercase, false);
+    assert_eq!(config.formatter.timeout_ms, 15_000);
+    assert_eq!(config.formatter.indent_width, 2);
+    assert_eq!(config.formatter.joins_as_top_level, true);
+    assert_eq!(config.formatter.engine, FormatterEngine::Sqlformat);
+  }
+
+  #[test]
+  fn empty_f8_binding_disables_format_query() {
+    let toml_src = r#"
+      [keybindings.Editor]
+      "<F8>" = ""
+    "#;
+    let mut config: Config = toml::from_str(toml_src).unwrap();
+    let default_config: Config = toml::from_str(CONFIG).unwrap();
+    config.keybindings.merge_defaults(&default_config.keybindings);
+    let editor_bindings = config.keybindings.get(&Focus::Editor).unwrap();
+    assert_eq!(editor_bindings.get(&parse_key_sequence("<F8>").unwrap()), Some(&Action::NoOp));
+  }
+
+  #[test]
+  fn unknown_engine_fails_deserialize() {
+    let err = toml::from_str::<Config>(
+      r#"
+        [formatter]
+        engine = "foo"
+      "#,
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("foo"), "got: {err}");
+  }
+
+  #[test]
+  fn engine_sqruff_deserializes_before_it_is_implemented() {
+    let config: Config = toml::from_str(
+      r#"
+        [formatter]
+        engine = "sqruff"
+      "#,
+    )
+    .unwrap();
+    assert_eq!(config.formatter.engine, FormatterEngine::Sqruff);
   }
 }

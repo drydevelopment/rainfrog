@@ -30,6 +30,7 @@ use crate::{
   database::{self, Database, DbTaskResult, ExecutionType, Rows},
   external_editor,
   focus::Focus,
+  formatter,
   popups::{
     PopUp, PopUpPayload, confirm_bypass::ConfirmBypass, confirm_export::ConfirmExport,
     confirm_query::ConfirmQuery, confirm_tx::ConfirmTx, confirm_yank::ConfirmYank,
@@ -87,6 +88,7 @@ pub struct App {
   menu_width_percent: u16,
   tabs_height_percent: u16,
   data_fullscreen_restore: Option<(u16, u16)>,
+  format_generation: Option<u64>,
 }
 
 fn format_footer_key_hint(hint: &str) -> String {
@@ -134,8 +136,15 @@ fn footer_help_text(config: &Config, focus: Focus, query_task_running: bool) -> 
       } else {
         format!(" [{external_editor_hints}] external editor")
       };
+      let format_hints =
+        footer_action_hints(&config.keybindings, focus, &Action::FormatQuery).join("|");
+      let format_query = if format_hints.is_empty() {
+        String::new()
+      } else {
+        format!(" [{format_hints}] format query")
+      };
       format!(
-        "[{execute_hints}] execute query{external_editor} [<ctrl + f>|<alt + f>] save query to favorites"
+        "[{execute_hints}] execute query{external_editor}{format_query} [<ctrl + f>|<alt + f>] save query to favorites"
       )
     },
     Focus::History =>
@@ -191,6 +200,7 @@ impl App {
       menu_width_percent: DEFAULT_MENU_WIDTH_PERCENT,
       tabs_height_percent: DEFAULT_TABS_HEIGHT_PERCENT,
       data_fullscreen_restore: None,
+      format_generation: None,
     })
   }
 
@@ -575,6 +585,42 @@ impl App {
             self.components.menu.set_table_list(None);
             self.completion.start_menu_load(database.as_ref())?;
           },
+          Action::RequestFormatQuery { lines, generation } => {
+            self.format_generation = Some(*generation);
+            let sql = lines.join("\n");
+            let cfg = self.config.formatter.clone();
+            let driver = self.state.driver;
+            let generation = *generation;
+            let tx = action_tx.clone();
+            tokio::spawn(async move {
+              match formatter::format_query(sql, cfg, driver).await {
+                Ok(formatted) => {
+                  let _ = tx.send(Action::ApplyFormattedQuery {
+                    lines: formatter::query_lines(&formatted),
+                    generation,
+                  });
+                },
+                Err(error) => {
+                  log::error!("format query failed: {error:#}");
+                  let _ = tx
+                    .send(Action::FormatQueryFailed { message: format!("{error:#}"), generation });
+                },
+              }
+            });
+          },
+          Action::ApplyFormattedQuery { .. } => {
+            // Do not clear format_generation here. Editor may emit
+            // FormatQueryFailed in this same cycle on snapshot mismatch.
+          },
+          Action::FormatQueryFailed { message, generation }
+            if self.format_generation == Some(*generation) =>
+          {
+            self.set_data_state(Some(Err(eyre!("Failed to format query: {message}"))), None);
+            self.format_generation = None;
+          },
+          Action::QueryToEditor(_) => {
+            self.format_generation = None;
+          },
           Action::EditQueryExternally(lines) => {
             let query = lines.join("\n");
             tui.exit()?;
@@ -943,6 +989,7 @@ mod tests {
       menu_width_percent: DEFAULT_MENU_WIDTH_PERCENT,
       tabs_height_percent: DEFAULT_TABS_HEIGHT_PERCENT,
       data_fullscreen_restore: None,
+      format_generation: None,
     }
   }
 
@@ -1136,7 +1183,7 @@ mod tests {
 
     assert_eq!(
       footer_help_text(&config, Focus::Editor, false),
-      "[<alt + enter>|<f5>] execute query [<alt + e>|<f6>] external editor [<ctrl + f>|<alt + f>] save query to favorites"
+      "[<alt + enter>|<f5>] execute query [<alt + e>|<f6>] external editor [<f8>] format query [<ctrl + f>|<alt + f>] save query to favorites"
     );
     assert_eq!(footer_help_text(&config, Focus::Editor, true), "[<alt + q>] abort ");
   }

@@ -79,6 +79,7 @@ access on a production database.
    * [`docker run`](#docker-run)
 - [customization](#customization)
    * [settings](#settings)
+   * [formatter](#formatter)
    * [database connections](#database-connections)
    * [keybindings](#keybindings)
       + [n.b. for mac users](#nb-for-mac-users)
@@ -364,6 +365,35 @@ export RAINFROG_CONFIG=~/.config/rainfrog
 | autocomplete_trigger_len | `1` | minimum identifier length for automatic completion; `Ctrl+Space` bypasses it. |
 | autopairs_enabled | `true` | whether insert mode automatically closes single quotes, double quotes, brackets, braces, parentheses, and backticks at the end of a line or before whitespace; skips an adjacent closing half; and removes both halves when backspacing an empty pair. |
 
+<!-- TOC --><a name="formatter"></a>
+### formatter
+
+SQL in the query editor can be pretty-printed with `F8`. The default engine is the in-process [`sqlformat`](https://crates.io/crates/sqlformat) crate (no extra binary). A formatter error replaces the results grid until the next query (`y` copies the error text); the editor buffer is left unchanged.
+
+| Name | Default | Description |
+| -------- | ----------------------------------------------------------------------- | ------------------------------------------------------------- |
+| engine | `sqlformat` | `sqlformat` (built-in), `command` (external CLI, not yet implemented), or `sqruff` (named engine, not yet implemented) |
+| command | `""` | argv for `engine = "command"` (later) or optional override for `engine = "sqruff"` |
+| timeout_ms | `15000` | used by command/sqruff engines |
+| working_dir | `""` | empty uses the process working directory (project `.sqlfluff` / `.sqruff` discovery) |
+| indent | `spaces` | `spaces` or `tabs` |
+| indent_width | `2` | spaces per indent when `indent = "spaces"` |
+| uppercase | `true` | reserved-keyword case (`true` = upper, `false` = lower) |
+| dialect | `""` | empty derives from the connected driver (`postgres` → PostgreSQL; others → generic). Explicit values: `generic`, `postgres`, `sqlserver` |
+| joins_as_top_level | `true` | treat JOIN as a top-level clause |
+| lines_between_queries | `1` | blank lines between statements |
+| inline | `false` | keep the query on one line |
+| max_inline_block | `50` | max length of an inline parenthesized block |
+| format_on_execute | `false` | stub; ignored for now |
+
+```toml
+[formatter]
+engine = "sqlformat"
+uppercase = true
+indent = "spaces"
+indent_width = 2
+```
+
 <!-- TOC --><a name="database-connections"></a>
 ### database connections
 
@@ -474,6 +504,7 @@ Vim keybindings in rainfrog can be found at [vim.rs](./src/vim.rs).
 | `Alt+Enter`, `F5` | Execute query                          |
 | `Alt+e`, `F6`     | Edit query in external editor          |
 | `F7`              | Bypass parser to execute query (cannot rollback, no validation) |
+| `F8`              | Format the query editor buffer         |
 | `Ctrl+Space`      | Show SQL, schema, buffer, or path completions |
 | `Tab`, `Enter`    | Accept the selected completion             |
 | `Up`, `Down`, `Ctrl+p`, `Ctrl+n` | Navigate completions          |
