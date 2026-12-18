@@ -372,9 +372,9 @@ SQL in the query editor can be pretty-printed with `F8`. The default engine is t
 
 | Name | Default | Description |
 | -------- | ----------------------------------------------------------------------- | ------------------------------------------------------------- |
-| engine | `sqlformat` | `sqlformat` (built-in), `command` (external CLI, not yet implemented), or `sqruff` (named engine, not yet implemented) |
-| command | `""` | argv for `engine = "command"` (later) or optional override for `engine = "sqruff"` |
-| timeout_ms | `15000` | used by command/sqruff engines |
+| engine | `sqlformat` | `sqlformat` (built-in), `command` (external CLI on stdin/stdout), or `sqruff` (named engine, not yet implemented) |
+| command | `""` | argv when `engine = "command"` (or a later override for `engine = "sqruff"`). Split on whitespace; no quoted args — wrap complex invocations in a script. |
+| timeout_ms | `15000` | used by command/sqruff engines; covers stdin write, stdout/stderr read, and wait |
 | working_dir | `""` | empty uses the process working directory (project `.sqlfluff` / `.sqruff` discovery) |
 | indent | `spaces` | `spaces` or `tabs` |
 | indent_width | `2` | spaces per indent when `indent = "spaces"` |
@@ -393,6 +393,24 @@ uppercase = true
 indent = "spaces"
 indent_width = 2
 ```
+
+To use an external formatter ([sqlfluff](https://sqlfluff.com/), `pg_format`, or a wrapper script), set `engine = "command"`. SQL is written to the child's stdin; formatted SQL is read from stdout. rainfrog does not append `-` or other arguments — include them if the tool needs a stdin path. The binary is resolved from `PATH` (same trust model as `VISUAL` / `EDITOR`). Do not put secrets in `[formatter]`; the child inherits the process environment.
+
+```toml
+[formatter]
+engine = "command"
+command = "sqlfluff format --dialect postgres -"
+working_dir = ""    # empty = process cwd; launch rainfrog from the repo so .sqlfluff is found
+timeout_ms = 15000
+```
+
+```toml
+[formatter]
+engine = "command"
+command = "pg_format"
+```
+
+`engine = "sqruff"` is reserved and not implemented yet. Until then, `engine = "command"` with `command = "sqruff fix -"` uses the same process path.
 
 <!-- TOC --><a name="database-connections"></a>
 ### database connections

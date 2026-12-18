@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| **Status** | In progress (PR 1) |
+| **Status** | In progress (PR 2) |
 | **Author** | Doug Yoder (`drydevelopment`) |
 | **Date** | 2026-12-04 |
 | **Audience** | Maintainers of the `drydevelopment/rainfrog` fork |
@@ -1165,9 +1165,9 @@ Each PR is independently reviewable: PR 1 is a complete feature; PR 2 is a self-
 
 ---
 
-## PR 1 kickoff (in progress)
+## PR 1 kickoff (completed)
 
-This section is the implementation quality bar for **PR 1 only**. PR 2 and PR 3 stay out of this change.
+This section was the implementation quality bar for **PR 1**. PR 1 shipped as `3ef5fe3`. PR 2 implements the command engine only.
 
 ### Assumptions (open questions)
 
@@ -1207,6 +1207,58 @@ This section is the implementation quality bar for **PR 1 only**. PR 2 and PR 3 
 **Regressions**
 - Most likely to break: Editor footer string, `<F8>` colliding with nothing today, `Alt+f` save-favorite (must stay hardcoded), `QueryToEditor` undo wipe (format must not use it), `keybindings.Editor` merge for existing user configs (missing `<F8>` still picks up FormatQuery via `merge_defaults`).
 - Baseline: run CONTRIBUTING commands before the change; any pre-existing failures are noted and not treated as new.
+
+### Verification
+
+```sh
+cargo fmt --all --check
+cargo clippy --all-targets --all-features --workspace -- -D warnings
+cargo test --workspace --all-features
+```
+
+---
+
+## PR 2 kickoff (in progress)
+
+This section is the implementation quality bar for **PR 2 only**. Do not implement `engine = "sqruff"` (PR 3). Do not change the FormatQuery / Editor / App dispatch from PR 1.
+
+### Assumptions
+
+- `working_dir` empty → process cwd (open question 6; unchanged).
+- `formatter.command` is `split_whitespace` with no quoted args (same as `VISUAL`/`EDITOR`). Complex sqlfluff invocations go in a wrapper script.
+- Empty `command` with `engine = "command"` deserializes; it errors at **format** time.
+- Unix-only process tests, matching `external_editor.rs`. sqlformat tests stay portable. `engine = "sqruff"` still errors.
+- Timeout tests use a short `timeout_ms` (hundreds of ms) so CI does not wait 15 s.
+
+### Implementation order
+
+1. Replace `format_via_command` stub: parse argv, cwd, nested `select!` over write+read **and** `child.wait()`, `start_kill` + reap, UTF-8, empty-stdout, `kill_on_drop`.
+2. Unix tests with fake `sh` scripts: success, non-zero, missing binary, empty stdout, cwd-visible file, never-reads-stdin timeout, print-then-close-stdio-then-sleep timeout (inner `wait()` path).
+3. Config test: `engine = "command"` with empty `command` deserializes.
+4. README: sqlfluff / `pg_format` examples, PATH trust, `.sqlfluff` via `working_dir`; mark command as implemented, sqruff still later.
+5. Verification commands below.
+
+### Quality bar
+
+**Backend / API (Rust crate)**
+- New behavior has unit tests at the level the repo already uses (`#[cfg(test)]` in `formatter.rs` / `config.rs`).
+- Cover happy path, non-zero exit, missing binary, empty stdout, cwd discovery, empty command at format time, timeout when the child never reads stdin, timeout when the child prints then hangs without exiting (stdio closed so `wait()` is the hang), and that empty/whitespace SQL still no-ops without spawning.
+- Existing suite: `cargo test --workspace --all-features`.
+
+**Frontend / client**
+- Does not apply. rainfrog is a terminal app. No Editor/App dispatch changes in PR 2.
+
+**End-to-end**
+- Skip. No e2e harness. Command path is proven by unix unit tests with fake scripts. Manual TUI check is optional (`engine = "command"` against a local script).
+
+**Style**
+- `cargo fmt --all --check`
+- `cargo clippy --all-targets --all-features --workspace -- -D warnings`
+- Match surrounding 2-space indent (`.rustfmt.toml`). Do not silence clippy.
+
+**Regressions**
+- Most likely to break: default `engine = "sqlformat"` (must still format in-process), `engine = "sqruff"` (must still error with a workaround that names `engine = "command"`), config load of `engine = "command"` with empty `command` (must not fail process start), Editor undo grouping / F8 dispatch (untouched).
+- Baseline: run CONTRIBUTING commands on `3ef5fe3` before the change; any pre-existing failures are noted and not treated as new.
 
 ### Verification
 

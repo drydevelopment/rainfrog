@@ -839,4 +839,17 @@ mod tests {
     .unwrap();
     assert_eq!(config.formatter.engine, FormatterEngine::Sqruff);
   }
+
+  #[test]
+  fn engine_command_with_empty_command_deserializes() {
+    let config: Config = toml::from_str(
+      r#"
+        [formatter]
+        engine = "command"
+      "#,
+    )
+    .unwrap();
+    assert_eq!(config.formatter.engine, FormatterEngine::Command);
+    assert!(config.formatter.command.is_empty());
+  }
 }
