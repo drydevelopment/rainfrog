@@ -214,6 +214,13 @@ impl Editor<'_> {
   }
 
   fn query_lines_to_submit(&self) -> Vec<String> {
+    if self.vim_state.mode == Mode::VisualLine
+      && let Some((start, end)) = self.textarea.selection_range()
+    {
+      let last = self.textarea.lines().len().saturating_sub(1);
+      let end_row = if end.1 == 0 && end.0 > start.0 { end.0 - 1 } else { end.0 };
+      return self.textarea.lines()[start.0..=end_row.min(last)].to_vec();
+    }
     if self.vim_state.mode == Mode::Visual
       && let Some((start, end)) = self.textarea.selection_range()
       && start != end
@@ -363,7 +370,10 @@ impl Editor<'_> {
       return Ok(false);
     };
     let insert = self.vim_state.mode == Mode::Insert;
-    let vim_modes = matches!(self.vim_state.mode, Mode::Normal | Mode::Visual | Mode::Operator(_));
+    let vim_modes = matches!(
+      self.vim_state.mode,
+      Mode::Normal | Mode::Visual | Mode::VisualLine | Mode::Operator(_)
+    );
     let undo_in_vim = vim_modes && !input.ctrl && !input.alt && matches!(input.key, Key::Char('u'));
     let undo_in_insert = insert && input.ctrl && !input.alt && matches!(input.key, Key::Char('u'));
     let redo =
@@ -442,15 +452,13 @@ impl Editor<'_> {
         }
       },
       _ => {
-        let new_vim_state = self.vim_state.clone();
-        self.vim_state = match new_vim_state.transition(input, &mut self.textarea) {
-          Transition::Mode(mode) if new_vim_state.mode != mode => {
+        let previous_vim_mode = self.vim_state.mode;
+        match self.vim_state.transition(input, &mut self.textarea) {
+          Transition::Mode(mode) if previous_vim_mode != mode => {
             self.cursor_style = mode.cursor_style();
-            Vim::new(mode)
           },
-          Transition::Nop | Transition::Mode(_) => new_vim_state,
-          Transition::Pending(input) => new_vim_state.with_pending(input),
-        };
+          Transition::Nop | Transition::Mode(_) | Transition::Pending(_) => {},
+        }
         self.vim_state.register_action_handler(self.command_tx.clone())?;
       },
     };
@@ -459,6 +467,21 @@ impl Editor<'_> {
       self.cancel_completion();
     }
     Ok(())
+  }
+}
+
+fn extend_visual_line_highlight(buf: &mut Buffer, inner: Rect, select_style: Style) {
+  let select_bg = match select_style.bg {
+    Some(color) if color != Color::Reset => color,
+    _ => Color::LightBlue,
+  };
+  for y in inner.y..inner.bottom() {
+    let Some(first) = (inner.x..inner.right()).find(|&x| buf[(x, y)].bg == select_bg) else {
+      continue;
+    };
+    for x in first..inner.right() {
+      buf[(x, y)].set_bg(select_bg);
+    }
   }
 }
 
@@ -608,7 +631,7 @@ impl Component for Editor<'_> {
         }
         let n = Self::replace_buffer_for_format(&mut self.textarea, &formatted);
         self.format_undo_group = Some(FormatUndoGroup { undo_steps: n, redo_steps: 0 });
-        if matches!(self.vim_state.mode, Mode::Visual | Mode::Operator(_)) {
+        if matches!(self.vim_state.mode, Mode::Visual | Mode::VisualLine | Mode::Operator(_)) {
           self.reset_vim_to_normal()?;
         }
         self.pending_format = None;
@@ -689,6 +712,9 @@ impl Component for Editor<'_> {
     self.textarea.set_tab_length(2);
     self.textarea.set_search_style(Style::default().fg(Color::Magenta).bold());
     f.render_widget(&self.textarea, area);
+    if self.vim_state.mode == Mode::VisualLine {
+      extend_visual_line_highlight(f.buffer_mut(), inner, self.textarea.selection_style());
+    }
     if focused && self.vim_state.mode == Mode::Insert && self.completion.is_visible() {
       let screen_cursor = self.textarea.screen_cursor();
       let gutter_width = self.textarea.lines().len().max(1).ilog10() as u16 + 3;
@@ -732,6 +758,38 @@ mod tests {
       .map(|cell| cell.symbol())
       .collect();
     assert_eq!(highlighted, "SELECTFROMWHERE");
+  }
+
+  #[test]
+  fn visual_line_highlights_the_full_editor_row() {
+    let mut editor = Editor::new();
+    editor.textarea = TextArea::from(["select 1;", "select 2 from dual;"]);
+    editor.transition_vim_state(char_input('V'), &app_state_with_focus(Focus::Editor)).unwrap();
+    assert_eq!(editor.vim_state.mode, Mode::VisualLine);
+
+    let mut terminal = Terminal::new(TestBackend::new(40, 8)).unwrap();
+    terminal
+      .draw(|frame| editor.draw(frame, frame.area(), &app_state_with_focus(Focus::Editor)).unwrap())
+      .unwrap();
+
+    let buf = terminal.backend().buffer();
+    let mut highlighted_row = None;
+    for y in 0..buf.area.height {
+      let row: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
+      if row.contains("select 1;") {
+        highlighted_row = Some(y);
+        break;
+      }
+    }
+    let y = highlighted_row.expect("query line should be visible");
+    let select_bg = Color::LightBlue;
+    let selected: Vec<u16> = (0..buf.area.width).filter(|&x| buf[(x, y)].bg == select_bg).collect();
+    assert!(!selected.is_empty(), "visual-line should highlight the row");
+    let last_selected = *selected.last().unwrap();
+    assert!(
+      last_selected >= buf.area.width.saturating_sub(2),
+      "visual-line highlight should extend to the end of the row, last selected col={last_selected}"
+    );
   }
 
   fn response(candidates: &[&str]) -> CompletionResponse {

@@ -513,24 +513,31 @@ Vim keybindings in rainfrog can be found at [vim.rs](./src/vim.rs).
 | `k`, `↑`          | Move cursor up 1 line                  |
 | `h`, `←`          | Move cursor left 1 char                |
 | `l`, `→`          | Move cursor right 1 char               |
+| `1`–`9`           | Count prefix for motions and operators (`3j`, `2dd`, `10G`) |
 | `w`               | Move cursor to next start of word      |
 | `e`               | Move cursor to next end of word        |
 | `b`               | Move cursor to previous start of word  |
-| `0`               | Move cursor to beginning of line       |
+| `0`               | Move cursor to beginning of line (or a count digit) |
+| `^`               | Move cursor to first non-blank of line |
 | `$`               | Move cursor to end of line             |
-| `gg`              | Jump to top of editor                  |
-| `G`               | Jump to bottom of current list         |
+| `gg`              | Jump to top of editor (or to count line) |
+| `G`               | Jump to count line, or bottom          |
 | `Esc`             | Return to normal mode                  |
 | `i`               | Enter insert (edit) mode               |
 | `I`               | Enter insert mode at beginning of line |
+| `a`               | Insert after the cursor                |
 | `A`               | Enter insert mode at end of line       |
 | `o`               | Insert new line below and enter insert |
+| `s`               | Substitute character and enter insert  |
 | `v`               | Enter visual (select) mode             |
-| `V`               | Enter visual mode and select line      |
+| `V`               | Enter visual-line mode and select line |
 | `r`               | Begin replace operation                |
 | `y`               | Begin yank (copy) operation            |
-| `x`               | Begin cut operation                    |
-| `p`               | Paste from clipboard                   |
+| `Y`               | Yank the current line                  |
+| `d`/`c`/`y` + `iw`/`aw` | Delete/change/yank inner or around word |
+| `x`               | Delete character under the cursor      |
+| `p`               | Paste after cursor / line below        |
+| `P`               | Paste before cursor / line above       |
 | `u`               | Undo                                   |
 | `Ctrl+r`          | Redo                                   |
 | `Ctrl+e`          | Scroll down                            |
@@ -644,9 +651,6 @@ export RAINFROG_FAVORITES=~/.config/rainfrog/favorites
 ## known issues and limitations
 
 - geometry types are not currently supported
-- in visual mode, when selecting an entire line, the behavior is not the same as
-  vim's, as it simply starts the selection at the head of the line, so
-  moving up or down in lines will break the selection.
 - mouse events are only used for changing focus and scrolling; the editor does
   not currently support mouse events, and menu items cannot be selected using
   the mouse
