@@ -12,7 +12,7 @@ version ?= ""
 
 .DEFAULT_GOAL := restart
 
-.PHONY: dev profile restart release
+.PHONY: dev profile restart release fork-release
 dev:
 	cargo run -- -u $(url)
 
@@ -59,6 +59,12 @@ db-down:
 restart: db-down db-up dev
 
 release:
+	@if echo "$$(git remote get-url origin)" | grep -q drydevelopment; then \
+		echo "make release is the upstream crates.io/Docker flow."; \
+		echo "on this fork use: make fork-release version=0.4.7-dry.N"; \
+		echo "see docs/fork-releases.md"; \
+		exit 1; \
+	fi
 	@if [ -z "$(version)" ]; then echo "version is required"; exit 1; fi
 	git checkout main
 	git pull
@@ -79,3 +85,21 @@ release:
 	git pull
 	git tag "v$(version)" main
 	git push origin "v$(version)"
+
+fork-release:
+	@if [ -z "$(version)" ]; then echo "version is required, e.g. make fork-release version=0.4.7-dry.1"; exit 1; fi
+	@case "$(version)" in *-dry.*) ;; *) echo "fork versions must look like 0.4.7-dry.1"; exit 1 ;; esac
+	@echo "$$(git remote get-url origin)" | grep -q 'drydevelopment/rainfrog' || { echo "origin is not drydevelopment/rainfrog"; exit 1; }
+	@git diff --quiet && git diff --cached --quiet || { echo "working tree is dirty"; exit 1; }
+	@test "$$(git branch --show-current)" = "main" || { echo "check out main first"; exit 1; }
+	git pull origin main
+	@grep -q "^## \[$(version)\]" CHANGELOG.md || { echo "CHANGELOG.md has no ## [$(version)] section"; exit 1; }
+	@if [ $$(git tag -l "v$(version)") ]; then echo "tag v$(version) already exists"; exit 1; fi
+	sed -i "" "s/^version = .*/version = \"$(version)\"/" ./Cargo.toml
+	cargo build
+	git add Cargo.toml Cargo.lock
+	git commit -m "bump to v$(version)"
+	git tag "v$(version)"
+	git push origin main
+	git push origin "v$(version)"
+	gh release create "v$(version)" --repo drydevelopment/rainfrog --title "v$(version)" --generate-notes

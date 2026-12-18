@@ -1,0 +1,101 @@
+# Fork releases
+
+How this fork lands work on `main` and cuts **drydevelopment** releases. This is not the upstream rainfrog release process.
+
+## Why this is separate
+
+Upstream `make release` (in the `Makefile`) is built for `achristmascarl/rainfrog`:
+
+1. Squash-merge a version bump to `main`.
+2. Tag `vX.Y.Z`.
+3. That tag matches `.github/workflows/cd.yml` (`[v]?[0-9]+.[0-9]+.[0-9]+`).
+4. CD then GitHub-releases binaries, **`cargo publish`es crate `rainfrog`**, and pushes Docker `achristmascarl/rainfrog`.
+
+A tag like `v0.4.8` on this origin would look like an upstream release and can fire that workflow if fork secrets exist. Do not use `make release` here. Do not `cargo publish`.
+
+## Version numbers
+
+| Kind | Example | Meaning |
+| --- | --- | --- |
+| Upstream tag / crate | `0.4.7` | achristmascarl/rainfrog |
+| Fork release | `0.4.7-dry.1` | first drydevelopment cut based on upstream 0.4.7 |
+| Next fork cut on the same upstream | `0.4.7-dry.2` | |
+| After merging upstream `0.4.8` | `0.4.8-dry.1` | |
+
+Rules:
+
+- Cargo.toml `version` and the git tag are `0.4.7-dry.N` and `v0.4.7-dry.N`.
+- The `-dry.N` suffix is intentional. It does **not** match the CD tag glob, so crates.io and Docker Hub stay off.
+- Do not reuse a bare `vX.Y.Z` tag on origin. Those already exist from the upstream clone (`v0.4.7`, …).
+
+## Branches
+
+| Branch | Role |
+| --- | --- |
+| `origin/main` | Fork product. Only merged, reviewed work. |
+| `upstream/main` | Parent project. Merge in; never reset `origin/main` to it. |
+| Feature branches | Stacked PRs on origin. Base is the parent PR’s branch, not `main`, until the parent has landed. |
+
+`origin/main` started as upstream v0.4.7. The first fork cut is assembled on `release/0.4.7-dry.1` (PRs #1–#6 plus this process). After that PR is on `main`, tag with `make fork-release version=0.4.7-dry.1`.
+
+## Landing stacked PRs on `main`
+
+Use **merge commits**, not squash, while a stack is open. Squash-merging a parent rewrites SHAs, so every child PR still shows the parent’s commits.
+
+Bottom-up, one PR at a time:
+
+```sh
+gh pr merge 1 --repo drydevelopment/rainfrog --merge
+# wait until origin/main has it
+gh pr merge 3 --repo drydevelopment/rainfrog --merge
+gh pr merge 4 --repo drydevelopment/rainfrog --merge
+# …then 5, 6
+```
+
+After a parent is on `main`, GitHub only shows the child’s unique commits (same SHAs). If a child was already retargeted, keep `--base` accurate with `gh pr edit --base main --repo drydevelopment/rainfrog`.
+
+Two stacks currently sit on `#1` (`feat/format-query-sqlformat`):
+
+- `#2` formatter command engine
+- `#3` → `#6` query-editor Vim
+
+Merge `#1` first. Then merge each stack independently. Leave a PR unmerged if it should miss the next fork cut.
+
+The first cut is a test-bed: `release/0.4.7-dry.1` already combines `#1`–`#6` so they can land in one PR to `main`. After that PR merges, close `#1`–`#6` (same commits are on `main`) instead of squash-merging them. Later cuts should go back to bottom-up merge commits.
+
+## Cutting a fork release
+
+Do this only from a clean `main` that already contains the work you want in the cut.
+
+1. `git fetch origin upstream` and `git checkout main && git pull origin main`.
+2. Move `CHANGELOG.md` `## [Unreleased]` entries into a new `## [0.4.7-dry.N] - YYYY-MM-DD` section. Leave an empty Unreleased heading.
+3. `make fork-release version=0.4.7-dry.N`
+
+`make fork-release` bumps `Cargo.toml`, commits, tags `v0.4.7-dry.N`, pushes `main` and the tag, and opens a **GitHub Release on drydevelopment/rainfrog**. It does not publish to crates.io or Docker Hub.
+
+Install from that tag with cargo or a local build (`rf` wrapper), not Homebrew’s `rainfrog` (that is upstream).
+
+## Merging upstream later
+
+Upstream releases stay upstream. Bring them in with a merge, then cut a new fork version:
+
+```sh
+git fetch upstream
+git checkout main
+git merge upstream/main
+# resolve conflicts; keep fork changelog, AGENTS.md, and -dry versioning
+```
+
+In `CHANGELOG.md` note the upstream version that landed. Set the next fork cut to `{new-upstream}-dry.1` (for example `0.4.8-dry.1`). Do not tag the merge commit as a bare `vX.Y.Z`.
+
+If upstream and the fork both touched `src/vim.rs` or `Makefile`, prefer the fork’s release guards (`make release` refused, `make fork-release` present) and re-apply upstream intent on top.
+
+## Checklist
+
+- [ ] Stacked PRs landed on `origin/main` with merge commits, bottom-up
+- [ ] `CHANGELOG.md` has a dated `## [0.4.7-dry.N]` section
+- [ ] `make fork-release version=0.4.7-dry.N`
+- [ ] GitHub Release exists on **drydevelopment/rainfrog**
+- [ ] No `vX.Y.Z` tag pushed to origin
+- [ ] No `cargo publish`
+- [ ] No `make release`

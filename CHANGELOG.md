@@ -1,0 +1,30 @@
+# Changelog
+
+All notable changes to the **drydevelopment/rainfrog** fork are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
+
+Fork versions are `{upstream}-dry.N` (for example `0.4.7-dry.1`): fork cut `N` on top of upstream `0.4.7`. They are not achristmascarl/rainfrog releases. See [docs/fork-releases.md](docs/fork-releases.md).
+
+## [Unreleased]
+
+## [0.4.7-dry.1] - 2026-12-18
+
+First drydevelopment cut, based on upstream 0.4.7. Test-bed for the fork release process.
+
+### Added
+
+- Query editor SQL format (`F8`) via in-process `sqlformat`, with `[formatter]` config and grouped undo ([#1](https://github.com/drydevelopment/rainfrog/pull/1)).
+- Optional formatter `engine = "command"` for an external CLI ([#2](https://github.com/drydevelopment/rainfrog/pull/2)).
+- Query-editor Vim visual-line (`V`) with linewise yank/paste, counts, `iw`/`aw`, `Y`, `s`, `^`, and EOL `a`/`x` ([#3](https://github.com/drydevelopment/rainfrog/pull/3)).
+- SQL Vim motions: `%`, `{`/`}`, `J`, `>>`/`<<`, `gcc` / visual `gc`, `f`/`F`/`t`/`T`/`;`/`,` ([#4](https://github.com/drydevelopment/rainfrog/pull/4)).
+- `.` repeat for Normal-mode changes, whitespace `W`/`B`/`E`, visual `o`, `gv`, Insert `Ctrl+w` ([#5](https://github.com/drydevelopment/rainfrog/pull/5)).
+- Insert-session `.` repeat for `i`/`a`/`I`/`A`/`o`/`O`/`s`/`cc`/`C`/`S` ([#6](https://github.com/drydevelopment/rainfrog/pull/6)).
+
+### Changed
+
+- `cc` changes line contents in place so the next line stays ([#6](https://github.com/drydevelopment/rainfrog/pull/6)).
+
+## [0.4.7] - 2026-11-11
+
+Upstream `achristmascarl/rainfrog` v0.4.7, the parent of this fork. Upstream notes: https://github.com/achristmascarl/rainfrog/releases/tag/v0.4.7

@@ -2,6 +2,8 @@
 
 a database tool for the terminal
 
+> this is the [drydevelopment](https://github.com/drydevelopment/rainfrog) fork of [achristmascarl/rainfrog](https://github.com/achristmascarl/rainfrog). changelog: [CHANGELOG.md](./CHANGELOG.md). how this fork releases: [docs/fork-releases.md](./docs/fork-releases.md).
+
 ![rainfrog demo](vhs/demo.gif)
 
 <div align="center">
