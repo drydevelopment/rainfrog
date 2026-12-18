@@ -2,6 +2,8 @@
 
 a database tool for the terminal
 
+> this is the [drydevelopment](https://github.com/drydevelopment/rainfrog) fork of [achristmascarl/rainfrog](https://github.com/achristmascarl/rainfrog). changelog: [CHANGELOG.md](./CHANGELOG.md). how this fork releases: [docs/fork-releases.md](./docs/fork-releases.md).
+
 ![rainfrog demo](vhs/demo.gif)
 
 <div align="center">
@@ -79,6 +81,7 @@ access on a production database.
    * [`docker run`](#docker-run)
 - [customization](#customization)
    * [settings](#settings)
+   * [formatter](#formatter)
    * [database connections](#database-connections)
    * [keybindings](#keybindings)
       + [n.b. for mac users](#nb-for-mac-users)
@@ -364,6 +367,53 @@ export RAINFROG_CONFIG=~/.config/rainfrog
 | autocomplete_trigger_len | `1` | minimum identifier length for automatic completion; `Ctrl+Space` bypasses it. |
 | autopairs_enabled | `true` | whether insert mode automatically closes single quotes, double quotes, brackets, braces, parentheses, and backticks at the end of a line or before whitespace; skips an adjacent closing half; and removes both halves when backspacing an empty pair. |
 
+<!-- TOC --><a name="formatter"></a>
+### formatter
+
+SQL in the query editor can be pretty-printed with `F8`. The default engine is the in-process [`sqlformat`](https://crates.io/crates/sqlformat) crate (no extra binary). A formatter error replaces the results grid until the next query (`y` copies the error text); the editor buffer is left unchanged.
+
+| Name | Default | Description |
+| -------- | ----------------------------------------------------------------------- | ------------------------------------------------------------- |
+| engine | `sqlformat` | `sqlformat` (built-in), `command` (external CLI on stdin/stdout), or `sqruff` (named engine, not yet implemented) |
+| command | `""` | argv when `engine = "command"` (or a later override for `engine = "sqruff"`). Split on whitespace; no quoted args — wrap complex invocations in a script. |
+| timeout_ms | `15000` | used by command/sqruff engines; covers stdin write, stdout/stderr read, and wait |
+| working_dir | `""` | empty uses the process working directory (project `.sqlfluff` / `.sqruff` discovery) |
+| indent | `spaces` | `spaces` or `tabs` |
+| indent_width | `2` | spaces per indent when `indent = "spaces"` |
+| uppercase | `true` | reserved-keyword case (`true` = upper, `false` = lower) |
+| dialect | `""` | empty derives from the connected driver (`postgres` → PostgreSQL; others → generic). Explicit values: `generic`, `postgres`, `sqlserver` |
+| joins_as_top_level | `true` | treat JOIN as a top-level clause |
+| lines_between_queries | `1` | blank lines between statements |
+| inline | `false` | keep the query on one line |
+| max_inline_block | `50` | max length of an inline parenthesized block |
+| format_on_execute | `false` | stub; ignored for now |
+
+```toml
+[formatter]
+engine = "sqlformat"
+uppercase = true
+indent = "spaces"
+indent_width = 2
+```
+
+To use an external formatter ([sqlfluff](https://sqlfluff.com/), `pg_format`, or a wrapper script), set `engine = "command"`. SQL is written to the child's stdin; formatted SQL is read from stdout. rainfrog does not append `-` or other arguments — include them if the tool needs a stdin path. The binary is resolved from `PATH` (same trust model as `VISUAL` / `EDITOR`). Do not put secrets in `[formatter]`; the child inherits the process environment.
+
+```toml
+[formatter]
+engine = "command"
+command = "sqlfluff format --dialect postgres -"
+working_dir = ""    # empty = process cwd; launch rainfrog from the repo so .sqlfluff is found
+timeout_ms = 15000
+```
+
+```toml
+[formatter]
+engine = "command"
+command = "pg_format"
+```
+
+`engine = "sqruff"` is reserved and not implemented yet. Until then, `engine = "command"` with `command = "sqruff fix -"` uses the same process path.
+
 <!-- TOC --><a name="database-connections"></a>
 ### database connections
 
@@ -474,6 +524,7 @@ Vim keybindings in rainfrog can be found at [vim.rs](./src/vim.rs).
 | `Alt+Enter`, `F5` | Execute query                          |
 | `Alt+e`, `F6`     | Edit query in external editor          |
 | `F7`              | Bypass parser to execute query (cannot rollback, no validation) |
+| `F8`              | Format the query editor buffer         |
 | `Ctrl+Space`      | Show SQL, schema, buffer, or path completions |
 | `Tab`, `Enter`    | Accept the selected completion             |
 | `Up`, `Down`, `Ctrl+p`, `Ctrl+n` | Navigate completions          |
@@ -482,26 +533,47 @@ Vim keybindings in rainfrog can be found at [vim.rs](./src/vim.rs).
 | `k`, `↑`          | Move cursor up 1 line                  |
 | `h`, `←`          | Move cursor left 1 char                |
 | `l`, `→`          | Move cursor right 1 char               |
+| `1`–`9`           | Count prefix for motions and operators (`3j`, `2dd`, `10G`) |
 | `w`               | Move cursor to next start of word      |
+| `W`               | Move cursor to next whitespace WORD    |
 | `e`               | Move cursor to next end of word        |
+| `E`               | Move cursor to next end of whitespace WORD |
 | `b`               | Move cursor to previous start of word  |
-| `0`               | Move cursor to beginning of line       |
+| `B`               | Move cursor to previous whitespace WORD |
+| `0`               | Move cursor to beginning of line (or a count digit) |
+| `^`               | Move cursor to first non-blank of line |
 | `$`               | Move cursor to end of line             |
-| `gg`              | Jump to top of editor                  |
-| `G`               | Jump to bottom of current list         |
+| `gg`              | Jump to top of editor (or to count line) |
+| `G`               | Jump to count line, or bottom          |
 | `Esc`             | Return to normal mode                  |
 | `i`               | Enter insert (edit) mode               |
 | `I`               | Enter insert mode at beginning of line |
+| `a`               | Insert after the cursor                |
 | `A`               | Enter insert mode at end of line       |
 | `o`               | Insert new line below and enter insert |
+| visual `o`        | Swap cursor and the other selection end |
+| `s`               | Substitute character and enter insert  |
 | `v`               | Enter visual (select) mode             |
-| `V`               | Enter visual mode and select line      |
+| `V`               | Enter visual-line mode and select line |
+| `gv`              | Restore the last visual selection      |
+| `.`               | Repeat the last change (including insert) |
 | `r`               | Begin replace operation                |
 | `y`               | Begin yank (copy) operation            |
-| `x`               | Begin cut operation                    |
-| `p`               | Paste from clipboard                   |
+| `Y`               | Yank the current line                  |
+| `d`/`c`/`y` + `iw`/`aw` | Delete/change/yank inner or around word |
+| `x`               | Delete character under the cursor      |
+| `p`               | Paste after cursor / line below        |
+| `P`               | Paste before cursor / line above       |
+| `%`               | Jump to matching `()` `[]` `{}`        |
+| `{` / `}`         | Previous / next paragraph              |
+| `J`               | Join with the next line                |
+| `>>` / `<<`       | Indent / dedent line                   |
+| `gcc` / visual `gc` | Toggle `-- ` comment                 |
+| `f` / `F` / `t` / `T` | Find character on the line          |
+| `;` / `,`         | Repeat / reverse last character find   |
 | `u`               | Undo                                   |
 | `Ctrl+r`          | Redo                                   |
+| Insert `Ctrl+w`   | Delete the word before the cursor      |
 | `Ctrl+e`          | Scroll down                            |
 | `Ctrl+y`          | Scroll up                              |
 | `Ctrl+f`*, `Alt+f`  | Save query to favorites                |
@@ -613,9 +685,6 @@ export RAINFROG_FAVORITES=~/.config/rainfrog/favorites
 ## known issues and limitations
 
 - geometry types are not currently supported
-- in visual mode, when selecting an entire line, the behavior is not the same as
-  vim's, as it simply starts the selection at the head of the line, so
-  moving up or down in lines will break the selection.
 - mouse events are only used for changing focus and scrolling; the editor does
   not currently support mouse events, and menu items cannot be selected using
   the mouse

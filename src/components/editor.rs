@@ -19,6 +19,7 @@ use crate::{
   config::Config,
   database::get_keywords,
   focus::Focus,
+  formatter,
   tui::Event,
   vim::{Mode, Transition, Vim},
 };
@@ -90,6 +91,16 @@ impl CompletionMenuState {
   }
 }
 
+struct PendingFormat {
+  generation: u64,
+  snapshot: Vec<String>,
+}
+
+struct FormatUndoGroup {
+  undo_steps: u8,
+  redo_steps: u8,
+}
+
 pub struct Editor<'a> {
   command_tx: Option<UnboundedSender<Action>>,
   config: Config,
@@ -103,6 +114,10 @@ pub struct Editor<'a> {
   completion_response_rx: UnboundedReceiver<CompletionUiEvent>,
   suppress_next_completion_request: bool,
   pending_request_snapshot: Option<(u64, String, CursorPosition)>,
+  pending_format: Option<PendingFormat>,
+  format_undo_group: Option<FormatUndoGroup>,
+  next_format_generation: u64,
+  consumed_format_undo_group: bool,
 }
 
 impl Default for Editor<'_> {
@@ -137,6 +152,10 @@ impl Editor<'_> {
       completion_response_rx: client.response_rx,
       suppress_next_completion_request: false,
       pending_request_snapshot: None,
+      pending_format: None,
+      format_undo_group: None,
+      next_format_generation: 0,
+      consumed_format_undo_group: false,
     }
   }
 
@@ -195,6 +214,13 @@ impl Editor<'_> {
   }
 
   fn query_lines_to_submit(&self) -> Vec<String> {
+    if self.vim_state.mode == Mode::VisualLine
+      && let Some((start, end)) = self.textarea.selection_range()
+    {
+      let last = self.textarea.lines().len().saturating_sub(1);
+      let end_row = if end.1 == 0 && end.0 > start.0 { end.0 - 1 } else { end.0 };
+      return self.textarea.lines()[start.0..=end_row.min(last)].to_vec();
+    }
     if self.vim_state.mode == Mode::Visual
       && let Some((start, end)) = self.textarea.selection_range()
       && start != end
@@ -311,11 +337,79 @@ impl Editor<'_> {
     }
   }
 
+  fn reset_vim_to_normal(&mut self) -> Result<()> {
+    self.vim_state = Vim::new(Mode::Normal);
+    self.vim_state.register_action_handler(self.command_tx.clone())?;
+    self.cursor_style = Mode::Normal.cursor_style();
+    Ok(())
+  }
+
+  /// Replace the whole buffer. Returns how many History entries were pushed (0, 1, or 2).
+  /// Uses cut() + insert_str() rather than insert_str-over-selection so each step's
+  /// bool is observable. Restores yank_text so we do not clobber vim's unnamed register.
+  fn replace_buffer_for_format(textarea: &mut TextArea<'_>, formatted: &str) -> u8 {
+    let saved_yank = textarea.yank_text();
+    let cursor = textarea.cursor();
+    textarea.select_all();
+    let deleted = textarea.cut();
+    let inserted = textarea.insert_str(formatted);
+    textarea.set_yank_text(saved_yank);
+    textarea.move_cursor(CursorMove::Jump(
+      (cursor.0.min(textarea.lines().len().saturating_sub(1))) as u16,
+      cursor.1 as u16,
+    ));
+    u8::from(deleted) + u8::from(inserted)
+  }
+
+  fn strip_one_trailing_newline(text: &str) -> &str {
+    text.strip_suffix('\n').unwrap_or(text)
+  }
+
+  fn try_grouped_format_undo_redo(&mut self, input: &Input) -> Result<bool> {
+    let Some(group) = self.format_undo_group.as_mut() else {
+      return Ok(false);
+    };
+    let insert = self.vim_state.mode == Mode::Insert;
+    let vim_modes = matches!(
+      self.vim_state.mode,
+      Mode::Normal | Mode::Visual | Mode::VisualLine | Mode::Operator(_)
+    );
+    let undo_in_vim = vim_modes && !input.ctrl && !input.alt && matches!(input.key, Key::Char('u'));
+    let undo_in_insert = insert && input.ctrl && !input.alt && matches!(input.key, Key::Char('u'));
+    let redo =
+      (insert || vim_modes) && input.ctrl && !input.alt && matches!(input.key, Key::Char('r'));
+
+    if (undo_in_vim || undo_in_insert) && group.undo_steps > 0 {
+      for _ in 0..group.undo_steps {
+        self.textarea.undo();
+      }
+      group.redo_steps = group.undo_steps;
+      group.undo_steps = 0;
+      self.reset_vim_to_normal()?;
+      self.consumed_format_undo_group = true;
+      return Ok(true);
+    }
+    if redo && group.redo_steps > 0 {
+      for _ in 0..group.redo_steps {
+        self.textarea.redo();
+      }
+      group.undo_steps = group.redo_steps;
+      group.redo_steps = 0;
+      self.reset_vim_to_normal()?;
+      self.consumed_format_undo_group = true;
+      return Ok(true);
+    }
+    Ok(false)
+  }
+
   pub fn transition_vim_state(&mut self, input: Input, app_state: &AppState) -> Result<()> {
     if self.handle_completion_input(input.clone(), app_state) {
       return Ok(());
     }
     if self.handle_autopair_input(&input) {
+      return Ok(());
+    }
+    if self.try_grouped_format_undo_redo(&input)? {
       return Ok(());
     }
     let previous_mode = self.vim_state.mode;
@@ -358,15 +452,13 @@ impl Editor<'_> {
         }
       },
       _ => {
-        let new_vim_state = self.vim_state.clone();
-        self.vim_state = match new_vim_state.transition(input, &mut self.textarea) {
-          Transition::Mode(mode) if new_vim_state.mode != mode => {
+        let previous_vim_mode = self.vim_state.mode;
+        match self.vim_state.transition(input, &mut self.textarea) {
+          Transition::Mode(mode) if previous_vim_mode != mode => {
             self.cursor_style = mode.cursor_style();
-            Vim::new(mode)
           },
-          Transition::Nop | Transition::Mode(_) => new_vim_state,
-          Transition::Pending(input) => new_vim_state.with_pending(input),
-        };
+          Transition::Nop | Transition::Mode(_) | Transition::Pending(_) => {},
+        }
         self.vim_state.register_action_handler(self.command_tx.clone())?;
       },
     };
@@ -375,6 +467,21 @@ impl Editor<'_> {
       self.cancel_completion();
     }
     Ok(())
+  }
+}
+
+fn extend_visual_line_highlight(buf: &mut Buffer, inner: Rect, select_style: Style) {
+  let select_bg = match select_style.bg {
+    Some(color) if color != Color::Reset => color,
+    _ => Color::LightBlue,
+  };
+  for y in inner.y..inner.bottom() {
+    let Some(first) = (inner.x..inner.right()).find(|&x| buf[(x, y)].bg == select_bg) else {
+      continue;
+    };
+    for x in first..inner.right() {
+      buf[(x, y)].set_bg(select_bg);
+    }
   }
 }
 
@@ -434,6 +541,7 @@ impl Component for Editor<'_> {
       return Ok(None);
     }
     self.drain_completion_responses();
+    self.consumed_format_undo_group = false;
     let before = self.textarea.lines().to_vec();
     let cursor_before = self.textarea.cursor();
     if let Some(Event::Paste(text)) = event {
@@ -444,6 +552,9 @@ impl Component for Editor<'_> {
       let input = Input::from(key);
       self.transition_vim_state(input, app_state)?;
     };
+    if self.textarea.lines() != before && !self.consumed_format_undo_group {
+      self.format_undo_group = None;
+    }
     if self.vim_state.mode == Mode::Insert && self.textarea.lines() != before {
       if self.suppress_next_completion_request {
         self.suppress_next_completion_request = false;
@@ -476,6 +587,60 @@ impl Component for Editor<'_> {
           sender.send(Action::EditQueryExternally(self.textarea.lines().to_vec()))?;
         }
       },
+      Action::FormatQuery => {
+        self.completion.dismiss();
+        self.cancel_completion();
+        if self.pending_format.is_some() {
+          return Ok(None);
+        }
+        let sql = self.textarea.lines().join("\n");
+        if sql.trim().is_empty() {
+          return Ok(None);
+        }
+        self.next_format_generation = self.next_format_generation.saturating_add(1);
+        let generation = self.next_format_generation;
+        self.pending_format =
+          Some(PendingFormat { generation, snapshot: self.textarea.lines().to_vec() });
+        if let Some(sender) = &self.command_tx {
+          sender
+            .send(Action::RequestFormatQuery { lines: formatter::query_lines(&sql), generation })?;
+        }
+      },
+      Action::ApplyFormattedQuery { lines, generation } => {
+        let Some(pending) = self.pending_format.as_ref() else {
+          return Ok(None);
+        };
+        if pending.generation != generation {
+          return Ok(None);
+        }
+        if self.textarea.lines() != pending.snapshot {
+          self.pending_format = None;
+          if let Some(sender) = &self.command_tx {
+            sender.send(Action::FormatQueryFailed {
+              message: "query changed while formatting".to_string(),
+              generation,
+            })?;
+          }
+          return Ok(None);
+        }
+        let formatted = Self::strip_one_trailing_newline(&lines.join("\n")).to_string();
+        let current = self.textarea.lines().join("\n");
+        if formatted == current {
+          self.pending_format = None;
+          return Ok(None);
+        }
+        let n = Self::replace_buffer_for_format(&mut self.textarea, &formatted);
+        self.format_undo_group = Some(FormatUndoGroup { undo_steps: n, redo_steps: 0 });
+        if matches!(self.vim_state.mode, Mode::Visual | Mode::VisualLine | Mode::Operator(_)) {
+          self.reset_vim_to_normal()?;
+        }
+        self.pending_format = None;
+      },
+      Action::FormatQueryFailed { generation, .. }
+        if self.pending_format.as_ref().is_some_and(|pending| pending.generation == generation) =>
+      {
+        self.pending_format = None;
+      },
       Action::SubmitEditorQueryBypassParser => {
         if let Some(sender) = &self.command_tx {
           sender.send(Action::Query(self.query_lines_to_submit(), false, true))?;
@@ -489,6 +654,9 @@ impl Component for Editor<'_> {
       Action::QueryToEditor(lines) => {
         self.completion.dismiss();
         self.cancel_completion();
+        self.pending_format = None;
+        self.format_undo_group = None;
+        self.next_format_generation = self.next_format_generation.saturating_add(1);
         self.textarea = TextArea::from(lines.clone());
         self.textarea.set_search_pattern(keyword_regex()).unwrap();
       },
@@ -544,6 +712,9 @@ impl Component for Editor<'_> {
     self.textarea.set_tab_length(2);
     self.textarea.set_search_style(Style::default().fg(Color::Magenta).bold());
     f.render_widget(&self.textarea, area);
+    if self.vim_state.mode == Mode::VisualLine {
+      extend_visual_line_highlight(f.buffer_mut(), inner, self.textarea.selection_style());
+    }
     if focused && self.vim_state.mode == Mode::Insert && self.completion.is_visible() {
       let screen_cursor = self.textarea.screen_cursor();
       let gutter_width = self.textarea.lines().len().max(1).ilog10() as u16 + 3;
@@ -587,6 +758,38 @@ mod tests {
       .map(|cell| cell.symbol())
       .collect();
     assert_eq!(highlighted, "SELECTFROMWHERE");
+  }
+
+  #[test]
+  fn visual_line_highlights_the_full_editor_row() {
+    let mut editor = Editor::new();
+    editor.textarea = TextArea::from(["select 1;", "select 2 from dual;"]);
+    editor.transition_vim_state(char_input('V'), &app_state_with_focus(Focus::Editor)).unwrap();
+    assert_eq!(editor.vim_state.mode, Mode::VisualLine);
+
+    let mut terminal = Terminal::new(TestBackend::new(40, 8)).unwrap();
+    terminal
+      .draw(|frame| editor.draw(frame, frame.area(), &app_state_with_focus(Focus::Editor)).unwrap())
+      .unwrap();
+
+    let buf = terminal.backend().buffer();
+    let mut highlighted_row = None;
+    for y in 0..buf.area.height {
+      let row: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
+      if row.contains("select 1;") {
+        highlighted_row = Some(y);
+        break;
+      }
+    }
+    let y = highlighted_row.expect("query line should be visible");
+    let select_bg = Color::LightBlue;
+    let selected: Vec<u16> = (0..buf.area.width).filter(|&x| buf[(x, y)].bg == select_bg).collect();
+    assert!(!selected.is_empty(), "visual-line should highlight the row");
+    let last_selected = *selected.last().unwrap();
+    assert!(
+      last_selected >= buf.area.width.saturating_sub(2),
+      "visual-line highlight should extend to the end of the row, last selected col={last_selected}"
+    );
   }
 
   fn response(candidates: &[&str]) -> CompletionResponse {
@@ -1032,5 +1235,197 @@ mod tests {
     assert_eq!(editor.textarea.cursor(), (0, 2));
     assert_eq!(editor.textarea.lines(), &["sel"]);
     assert!(!editor.completion.is_visible());
+  }
+
+  fn format_and_apply(
+    editor: &mut Editor<'_>,
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<Action>,
+    formatted: Vec<String>,
+  ) -> u64 {
+    let state = app_state_with_focus(Focus::Editor);
+    editor.update(Action::FormatQuery, &state).unwrap();
+    let Action::RequestFormatQuery { generation, .. } = rx.try_recv().unwrap() else {
+      panic!("expected RequestFormatQuery");
+    };
+    editor.update(Action::ApplyFormattedQuery { lines: formatted, generation }, &state).unwrap();
+    generation
+  }
+
+  #[test]
+  fn select_all_insert_str_is_two_undo_steps() {
+    // ratatui-textarea 0.9.2: insert_str over a selection pushes Delete then Insert.
+    // One textarea.undo() (Normal `u` or Insert emacs Ctrl+u) does not restore the original.
+    let mut textarea = TextArea::from(["select 1"]);
+    let original = textarea.lines().to_vec();
+    textarea.select_all();
+    textarea.insert_str("SELECT\n  1");
+    textarea.undo();
+    assert_ne!(textarea.lines(), original);
+  }
+
+  #[test]
+  fn empty_or_whitespace_buffer_does_not_request_format() {
+    let state = app_state_with_focus(Focus::Editor);
+    for lines in [vec![""], vec!["  "]] {
+      let mut editor = Editor::new();
+      let (tx, mut rx) = mpsc::unbounded_channel();
+      editor.register_action_handler(tx).unwrap();
+      editor.textarea = TextArea::from(lines);
+      editor.update(Action::FormatQuery, &state).unwrap();
+      assert!(rx.try_recv().is_err());
+    }
+  }
+
+  #[test]
+  fn grouped_undo_restores_pre_format_text_in_one_u() {
+    let mut editor = Editor::new();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    editor.register_action_handler(tx).unwrap();
+    editor.textarea = TextArea::from(["select a,b from t"]);
+    let original = editor.textarea.lines().to_vec();
+    format_and_apply(&mut editor, &mut rx, vec!["SELECT".into(), "  a,".into(), "  b".into()]);
+    assert_ne!(editor.textarea.lines(), original);
+
+    editor.transition_vim_state(char_input('u'), &app_state_with_focus(Focus::Editor)).unwrap();
+    assert_eq!(editor.textarea.lines(), original);
+    assert!(editor.vim_state.has_action_handler());
+    assert_eq!(editor.cursor_style, Mode::Normal.cursor_style());
+  }
+
+  #[test]
+  fn grouped_redo_restores_formatted_text() {
+    let mut editor = Editor::new();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    editor.register_action_handler(tx).unwrap();
+    editor.textarea = TextArea::from(["select a from t"]);
+    let formatted = vec!["SELECT".to_string(), "  a".to_string()];
+    format_and_apply(&mut editor, &mut rx, formatted.clone());
+    editor.transition_vim_state(char_input('u'), &app_state_with_focus(Focus::Editor)).unwrap();
+    editor
+      .transition_vim_state(
+        Input { key: Key::Char('r'), ctrl: true, alt: false, shift: false },
+        &app_state_with_focus(Focus::Editor),
+      )
+      .unwrap();
+    assert_eq!(editor.textarea.lines(), formatted);
+    assert!(editor.vim_state.has_action_handler());
+  }
+
+  #[test]
+  fn typing_after_format_clears_the_undo_group() {
+    let mut editor = Editor::new();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    editor.register_action_handler(tx).unwrap();
+    editor.textarea = TextArea::from(["select 1"]);
+    format_and_apply(&mut editor, &mut rx, vec!["SELECT".into(), "  1".into()]);
+    let formatted = editor.textarea.lines().to_vec();
+    editor.vim_state = Vim::new(Mode::Insert);
+    editor
+      .handle_events(
+        Some(Event::Key(KeyEvent::new(KeyCode::Char('x'), crossterm::event::KeyModifiers::NONE))),
+        Vec::new(),
+        &app_state_with_focus(Focus::Editor),
+      )
+      .unwrap();
+    editor.vim_state = Vim::new(Mode::Normal);
+    editor.transition_vim_state(char_input('u'), &app_state_with_focus(Focus::Editor)).unwrap();
+    assert_eq!(editor.textarea.lines(), formatted);
+  }
+
+  #[test]
+  fn insert_ctrl_u_restores_original_and_plain_u_types() {
+    let mut editor = Editor::new();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    editor.register_action_handler(tx).unwrap();
+    editor.textarea = TextArea::from(["select 1"]);
+    let original = editor.textarea.lines().to_vec();
+    format_and_apply(&mut editor, &mut rx, vec!["SELECT".into(), "  1".into()]);
+    editor.vim_state = Vim::new(Mode::Insert);
+    editor
+      .transition_vim_state(
+        Input { key: Key::Char('u'), ctrl: true, alt: false, shift: false },
+        &app_state_with_focus(Focus::Editor),
+      )
+      .unwrap();
+    assert_eq!(editor.textarea.lines(), original);
+    assert_eq!(editor.vim_state.mode, Mode::Normal);
+
+    editor.vim_state = Vim::new(Mode::Insert);
+    editor.textarea = TextArea::from(["sel"]);
+    editor.textarea.move_cursor(CursorMove::End);
+    editor.transition_vim_state(char_input('u'), &app_state_with_focus(Focus::Editor)).unwrap();
+    assert_eq!(editor.textarea.lines(), &["selu"]);
+  }
+
+  #[test]
+  fn query_to_editor_clears_pending_format() {
+    let mut editor = Editor::new();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    editor.register_action_handler(tx).unwrap();
+    editor.textarea = TextArea::from(["select 1"]);
+    let state = app_state_with_focus(Focus::Editor);
+    editor.update(Action::FormatQuery, &state).unwrap();
+    let Action::RequestFormatQuery { generation, .. } = rx.try_recv().unwrap() else {
+      panic!("expected RequestFormatQuery");
+    };
+    editor.update(Action::QueryToEditor(vec!["select 2".into()]), &state).unwrap();
+    editor
+      .update(
+        Action::ApplyFormattedQuery { lines: vec!["SELECT".into(), "  1".into()], generation },
+        &state,
+      )
+      .unwrap();
+    assert_eq!(editor.textarea.lines(), &["select 2"]);
+    assert!(rx.try_recv().is_err());
+  }
+
+  #[test]
+  fn snapshot_mismatch_sends_format_failed_and_keeps_buffer() {
+    let mut editor = Editor::new();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    editor.register_action_handler(tx).unwrap();
+    editor.textarea = TextArea::from(["select 1"]);
+    let state = app_state_with_focus(Focus::Editor);
+    editor.update(Action::FormatQuery, &state).unwrap();
+    let Action::RequestFormatQuery { generation, .. } = rx.try_recv().unwrap() else {
+      panic!("expected RequestFormatQuery");
+    };
+    editor.textarea = TextArea::from(["select 2"]);
+    editor
+      .update(
+        Action::ApplyFormattedQuery { lines: vec!["SELECT".into(), "  1".into()], generation },
+        &state,
+      )
+      .unwrap();
+    assert_eq!(editor.textarea.lines(), &["select 2"]);
+    assert_eq!(
+      rx.try_recv().unwrap(),
+      Action::FormatQueryFailed { message: "query changed while formatting".into(), generation }
+    );
+  }
+
+  #[test]
+  fn visual_apply_resets_to_normal() {
+    let mut editor = Editor::new();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    editor.register_action_handler(tx).unwrap();
+    editor.textarea = TextArea::from(["select 1"]);
+    editor.vim_state = Vim::new(Mode::Visual);
+    format_and_apply(&mut editor, &mut rx, vec!["SELECT".into(), "  1".into()]);
+    assert_eq!(editor.vim_state.mode, Mode::Normal);
+    assert_eq!(editor.cursor_style, Mode::Normal.cursor_style());
+  }
+
+  #[test]
+  fn format_request_uses_query_lines() {
+    let mut editor = Editor::new();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    editor.register_action_handler(tx).unwrap();
+    editor.textarea = TextArea::from(["select 1", ""]);
+    editor.update(Action::FormatQuery, &app_state_with_focus(Focus::Editor)).unwrap();
+    let Action::RequestFormatQuery { lines, .. } = rx.try_recv().unwrap() else {
+      panic!("expected RequestFormatQuery");
+    };
+    assert_eq!(lines, formatter::query_lines("select 1\n"));
   }
 }

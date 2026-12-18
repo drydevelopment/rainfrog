@@ -1,0 +1,36 @@
+# AGENTS.md
+
+This is the **drydevelopment** fork of [achristmascarl/rainfrog](https://github.com/achristmascarl/rainfrog). Upstream no longer accepts external PRs. Work stays on this fork and must remain mergeable with `upstream/main`.
+
+## Remotes and PRs
+
+- `origin` is `drydevelopment/rainfrog`. `upstream` is `achristmascarl/rainfrog`.
+- `gh` defaults to upstream (`remote.upstream.gh-resolved=base`). Create and view fork PRs with `--repo drydevelopment/rainfrog`.
+- Stacked feature PRs use `--base` of the parent branch, not `main`.
+- Commit, push, and open PRs only when asked.
+- Disclose AI/LLM use in PR bodies (see `CONTRIBUTING.md`).
+
+## Commands
+
+```sh
+cargo fmt --all --check
+cargo clippy --all-targets --all-features --workspace -- -D warnings
+cargo test --workspace --all-features
+```
+
+This is a binary crate (`src/main.rs`). `cargo test --lib` fails. Filter with `cargo test vim:: --all-features`.
+
+`make dev` runs the TUI against local Postgres. There is no browser e2e.
+
+## Code
+
+- Match surrounding 2-space indent (`.rustfmt.toml`). Do not silence clippy.
+- Query-editor Vim lives in `src/vim.rs` (ratatui-textarea 0.9.2). Plans are in `docs/plans/`.
+- Do not steal: `q` / `Alt+q` abort, Normal `Ctrl+c` quit, `Ctrl+f` / `Alt+f` favorites, `Tab` / `Shift+Tab` focus, `Alt+Enter` / `F5` execute, `F8` format, Insert `Ctrl+u` grouped format undo.
+- In-buffer `/` `n` `N` `*` is blocked while keyword highlighting owns `TextArea::set_search_pattern`.
+- Do not `cargo publish`. Do not run `make release` (upstream crates.io / Docker Hub flow). Fork cuts are `make fork-release`. See [docs/fork-releases.md](docs/fork-releases.md).
+- Leave unrelated dirty work and stash `wip: mac option-digit remap` alone unless asked to pop it.
+
+## Changelog
+
+User-facing changes go under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md) in the same PR. This changelog is for the fork, not upstream GitHub releases.
