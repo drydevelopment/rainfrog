@@ -536,7 +536,7 @@ Vim keybindings in rainfrog can be found at [vim.rs](./src/vim.rs).
 | `v`               | Enter visual (select) mode             |
 | `V`               | Enter visual-line mode and select line |
 | `gv`              | Restore the last visual selection      |
-| `.`               | Repeat the last change                 |
+| `.`               | Repeat the last change (including insert) |
 | `r`               | Begin replace operation                |
 | `y`               | Begin yank (copy) operation            |
 | `Y`               | Yank the current line                  |

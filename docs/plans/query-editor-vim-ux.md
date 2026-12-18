@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| **Status** | In progress (PR 3) |
+| **Status** | In progress (PR 4) |
 | **Author** | Doug Yoder (`drydevelopment`) |
 | **Date** | 2026-12-18 |
 | **Audience** | Maintainers of the `drydevelopment/rainfrog` fork |
@@ -18,13 +18,14 @@ The query editor’s Vim layer (`src/vim.rs`, used by `src/components/editor.rs`
 
 This plan is **not** “port Vim.” The target is: a Vim user editing SQL in rainfrog should not be surprised by the keys they hit every minute. Full Vim, macros, visual-block, marks, and named registers are out.
 
-Foundation + PR 1 shipped on `fix/vim-visual-line` (fork PR #3). PR 2 is `feat/vim-sql-motions` (fork PR #4). PR 3 is `feat/vim-dot-repeat` stacked on PR 2.
+Foundation + PR 1 shipped on `fix/vim-visual-line` (fork PR #3). PR 2 is `feat/vim-sql-motions` (fork PR #4). PR 3 is `feat/vim-dot-repeat` (fork PR #5). PR 4 is `feat/vim-insert-dot-repeat` stacked on PR 3.
 
-Three incremental slices after visual-line:
+Four incremental slices after visual-line:
 
 1. **PR 1 — Muscle memory.** Counts, word objects (`iw`/`aw`), EOL `a`/`x`, character-wise `p`/`P`, `Y`=`yy`, `s`, `^` vs `0`, Esc-from-insert moves left.
 2. **PR 2 — SQL editor motions.** `%`, `{`/`}`, `J`, `gcc`/`gc`, `>>`/`<<`, `f`/`F`/`t`/`T`/`;`/`,`.
 3. **PR 3 — Repeat and extras.** `.` repeat, `W`/`B`/`E`, visual `o`, `gv`. In-buffer `/` search is **blocked** until keyword highlighting no longer owns `TextArea`’s single search slot.
+4. **PR 4 — Insert-session `.`.** Record `i`/`a`/`I`/`A`/`o`/`O`/`s`/`cc`/`C`/`S` as one change so `.` replays the typed text. Operator `c`+motion and visual `c` stay out. `/` stays blocked.
 
 ---
 
@@ -255,6 +256,14 @@ Later PRs assume this is merged (or stacked on it).
 - **Tests:** `dd` then `.`; `2.` ; `W` over `schema.table`; visual `o` swaps ends; `gv` after `Vjy`; Insert `Ctrl+w`.
 - **Out of this PR:** `/` `n` `N` `*`. Document the keyword-search blocker in the PR body.
 
+### PR 4 — Insert-session `.`
+
+- **Title:** `feat: vim insert-session dot-repeat`
+- **Dependencies:** PR 3 (`.` / `LastChange` already exist)
+- **Files:** `src/vim.rs`, `README.md`
+- **Tests:** `i` then `.`; `2.`; `s` then `.`; `cc` then `.`; `o` then `.`; `dd` then `.` still deletes.
+- **Out of this PR:** operator `c`+motion (`cw`, `ciw`), visual `c`, `/` search.
+
 ---
 
 ## Testing Plan
@@ -272,44 +281,43 @@ Later PRs assume this is merged (or stacked on it).
 - **Normal-mode cursor past EOL.** `$` currently sits *after* the last character (`CursorMove::End`). Gating `a`/`x` may be enough; a full clamp is extra and can fight Insert. Decide in PR 1 with the EOL tests, not up front.
 - **`gc` as a first-class operator** vs **only `gcc` + visual `gc`.** Full `gcj` is nicer if Operator can take a second letter without breaking `cc`. If that fight is messy, ship `gcc` + visual `gc` only.
 - **Comment style.** `-- ` is the plan. If MySQL-only `#` matters later, make it driver-aware; do not do that in PR 2.
-- **`.` recording granularity.** Insert-mode sessions (`i…Esc`) as one change is real Vim and a bigger project (textarea history is per key). PR 3 can start with Normal-mode changes only and leave insert-repeat for later.
-- **`/` search.** Requires splitting keyword highlighting off `set_search_pattern`. Track as its own plan if we still want it after PR 3.
+- **`.` recording granularity.** Insert-mode sessions (`i…Esc`) as one change is real Vim and a bigger project (textarea history is per key). PR 3 started with Normal-mode changes only. PR 4 records typed insert text explicitly (not a key log, not undo history).
+- **`/` search.** Requires splitting keyword highlighting off `set_search_pattern`. Track as its own plan if we still want it after PR 4.
 
 ---
 
-This section is the implementation quality bar for **PR 3 only**. Branch: `feat/vim-dot-repeat` off `feat/vim-sql-motions`. `/` search stays out.
+This section is the implementation quality bar for **PR 4 only**. Branch: `feat/vim-insert-dot-repeat` off `feat/vim-dot-repeat`. `/` search stays out.
 
 ### Assumptions (open questions)
 
-- **`.` records Normal-mode changes only** via an explicit `LastChange` enum (`dd`, `x`, `p`/`P`, `J`, `>>`/`<<`, `gcc`). A new count on `.` replaces the stored count (`dd` then `2.` deletes two lines). Insert-session repeat (`i…Esc`, `s`, `cc`) is later.
-- **`W`/`B`/`E` are whitespace-separated WORDs** so `schema.table` is one hop. `w`/`b`/`e` stay punctuation-aware.
-- **Visual `o` swaps cursor and the other end.** VisualLine uses `visual_line_anchor`.
-- **`gv` restores the last Visual / VisualLine range** saved when leaving visual (before cut/cancel). Pending `g` then `v` is `gv`, not a new character visual.
-- **Insert `Ctrl+w`** calls `delete_word()`. Insert `Ctrl+u` stays the editor grouped-undo binding.
+- **`.` records insert sessions** from `i` / `a` / `I` / `A` / `o` / `O` / `s` / `cc` / `C` / `S` by accumulating typed text until Esc / Insert `Ctrl+c`. A new count on `.` repeats the inserted text (`ix` Esc then `2.` inserts `xx`); for `s`/`cc` the count replaces the stored delete/line count.
+- **`cc` changes line contents in place** (no trailing newline in the cut) so the next line stays. `dd`/`yy` stay linewise.
+- **Operator `c`+motion and visual `c` are not recorded.** Replaying those needs the motion/range, which is a later slice.
+- **Backspace / Insert `Ctrl+w` trim the recorded text.** Arrow keys during insert are not recorded; replay inserts at the current cursor.
+- **Empty insert (`i` Esc) still becomes the last change**, matching Vim.
 - **`/` / `n` / `N` / `*` stay blocked** while keyword highlighting owns `set_search_pattern`.
 - **Do not steal** `q`, `Ctrl+c` (Normal), `Ctrl+f` / `Alt+f`, `Tab`, Insert `Ctrl+u`.
 
 ### Implementation order
 
-1. `LastChange` + `.` replay for `dd` / `2.` / `>>` / `gcc`.
-2. `W`/`B`/`E` WORD motions.
-3. Visual `o` swap; `gv` last-visual restore.
-4. Insert `Ctrl+w`.
-5. `vim::tests` for the PR 3 list; README query-editor table.
-6. Verification commands below.
+1. `InsertKind` / `InsertSession` on `Vim`; `LastChange::Insert` (drop `Copy` on `LastChange`).
+2. Start a session on `i`/`a`/`I`/`A`/`o`/`O`/`s`/`cc`/`C`/`S`; record chars, Enter, Backspace, Insert `Ctrl+w`; finalize on leave-Insert.
+3. `.` replay for insert / substitute / change-line / open-line; `2.` repeats inserted text.
+4. `vim::tests` for the PR 4 list; README `.` row mentions insert.
+5. Verification commands below.
 
 ### Quality bar
 
 **Backend / API (Rust crate)**
-- New behavior has unit tests in `src/vim.rs` (`vim::tests`), same helpers as PR 1–2 (`apply` / `apply_keys`).
-- Cover: `dd` then `.`; `2.`; `W` over `schema.table`; visual `o` swaps ends; `gv` after `Vjy`; Insert `Ctrl+w`.
-- Existing suite: `cargo test --workspace --all-features`. PR 1–2 tests keep passing. `o` in Normal still opens a line. `gg` still Top. `v` in Normal still enters Visual.
+- New behavior has unit tests in `src/vim.rs` (`vim::tests`), same helpers as PR 1–3 (`apply` / `apply_keys`).
+- Cover: `i` then `.`; `2.`; `s` then `.`; `cc` then `.`; `o` then `.`; `dd` then `.` still deletes.
+- Existing suite: `cargo test --workspace --all-features`. PR 1–3 tests keep passing. `ciw` still enters Insert after the word is cut. Insert `Ctrl+u` stays grouped format undo.
 
 **Frontend / client**
-- Does not apply. rainfrog is a terminal app. PR 3 is vim behavior; no editor render change.
+- Does not apply. rainfrog is a terminal app. PR 4 is vim behavior; no editor render change.
 
 **End-to-end**
-- Skip. No e2e harness. Manual TUI check is optional (`make dev`): `.` after `dd`/`gcc`/`>>`, `W` on a qualified name, `gv`, Insert `Ctrl+w`.
+- Skip. No e2e harness. Manual TUI check is optional (`make dev`): `i`/`s`/`cc`/`o` then `.`, `2.` after insert, `dd` then `.`.
 
 **Style**
 - `cargo fmt --all --check`
@@ -317,8 +325,8 @@ This section is the implementation quality bar for **PR 3 only**. Branch: `feat/
 - Match surrounding 2-space indent (`.rustfmt.toml`). Do not silence clippy.
 
 **Regressions**
-- Most likely to break: Normal `o` (visual `o` is swap only); `g` then `v` (`gv` vs enter Visual); `gg`; `w`/`b`/`e` punctuation words; Insert `Ctrl+u`; `q` abort; keyword `set_search_pattern`.
-- Baseline: PR 2 tests on `feat/vim-sql-motions` already pass. Unrelated stash `wip: mac option-digit remap` stays popped only if the user asks.
+- Most likely to break: Normal-mode `.` after `dd`/`x`/`>>`/`gcc`; `s` still enters Insert; `cc` still change; Insert Esc still steps left; Insert `Ctrl+w` / `Ctrl+u`; `q` abort; keyword `set_search_pattern`.
+- Baseline: PR 3 tests on `feat/vim-dot-repeat` already pass. Unrelated stash `wip: mac option-digit remap` stays popped only if the user asks.
 
 ### Verification
 
