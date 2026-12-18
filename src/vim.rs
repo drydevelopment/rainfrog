@@ -50,22 +50,38 @@ fn select_visual_line(textarea: &mut TextArea<'_>, anchor_row: usize) {
   let last_row = textarea.lines().len().saturating_sub(1);
   let current_row = textarea.cursor().0.min(last_row);
   let anchor_row = anchor_row.min(last_row);
-  let start_row = anchor_row.min(current_row);
-  let end_row = anchor_row.max(current_row);
   textarea.cancel_selection();
-  textarea.move_cursor(CursorMove::Jump(start_row as u16, 0));
-  textarea.start_selection();
-  textarea.move_cursor(CursorMove::Jump(end_row as u16, u16::MAX));
+  if current_row >= anchor_row {
+    textarea.move_cursor(CursorMove::Jump(anchor_row as u16, 0));
+    textarea.start_selection();
+    textarea.move_cursor(CursorMove::Jump(current_row as u16, u16::MAX));
+  } else {
+    textarea.move_cursor(CursorMove::Jump(anchor_row as u16, u16::MAX));
+    textarea.start_selection();
+    textarea.move_cursor(CursorMove::Jump(current_row as u16, 0));
+  }
 }
 
 fn extend_selection_to_include_newline(textarea: &mut TextArea<'_>) {
-  let Some((_, end)) = textarea.selection_range() else {
+  let Some((start, end)) = textarea.selection_range() else {
     return;
   };
   let last_row = textarea.lines().len().saturating_sub(1);
-  if end.0 < last_row && (textarea.cursor() == end || textarea.cursor().0 == end.0) {
-    textarea.move_cursor(CursorMove::Forward);
+  if end.0 >= last_row {
+    return;
   }
+  let cursor = textarea.cursor();
+  if cursor == end || cursor.0 == end.0 {
+    textarea.move_cursor(CursorMove::Forward);
+    return;
+  }
+  textarea.cancel_selection();
+  jump_cursor(textarea, end.0, end.1);
+  textarea.move_cursor(CursorMove::Forward);
+  let new_end = textarea.cursor();
+  jump_cursor(textarea, new_end.0, new_end.1);
+  textarea.start_selection();
+  jump_cursor(textarea, start.0, start.1);
 }
 
 fn ensure_trailing_newline(textarea: &mut TextArea<'_>) {
@@ -133,6 +149,13 @@ fn is_before_line_end(textarea: &TextArea<'_>) -> bool {
 
 fn jump_cursor(textarea: &mut TextArea<'_>, row: usize, col: usize) {
   textarea.move_cursor(CursorMove::Jump(row as u16, col.min(u16::MAX as usize) as u16));
+}
+
+fn clamp_pos(textarea: &TextArea<'_>, (row, col): (usize, usize)) -> (usize, usize) {
+  let last = textarea.lines().len().saturating_sub(1);
+  let row = row.min(last);
+  let col = col.min(line_char_len(textarea, row));
+  (row, col)
 }
 
 fn move_n(textarea: &mut TextArea<'_>, mv: CursorMove, n: usize) {
@@ -341,6 +364,39 @@ struct FindSpec {
 struct FindPending {
   till: bool,
   backward: bool,
+}
+
+#[derive(Clone, Copy)]
+enum LastChange {
+  DeleteLines { count: usize },
+  DeleteChars { count: usize },
+  Put { put: Put, count: usize },
+  Join { count: usize },
+  Indent { times: usize, lines: usize },
+  Dedent { times: usize, lines: usize },
+  Comment { lines: usize },
+}
+
+impl LastChange {
+  fn with_count(self, count: usize) -> Self {
+    match self {
+      Self::DeleteLines { .. } => Self::DeleteLines { count },
+      Self::DeleteChars { .. } => Self::DeleteChars { count },
+      Self::Put { put, .. } => Self::Put { put, count },
+      Self::Join { .. } => Self::Join { count },
+      Self::Indent { lines, .. } => Self::Indent { times: count, lines },
+      Self::Dedent { lines, .. } => Self::Dedent { times: count, lines },
+      Self::Comment { .. } => Self::Comment { lines: count },
+    }
+  }
+}
+
+#[derive(Clone, Copy)]
+struct LastVisual {
+  mode: Mode,
+  anchor_row: usize,
+  cursor: (usize, usize),
+  range: Option<((usize, usize), (usize, usize))>,
 }
 
 fn quote_after(state: Quote, c: char) -> Quote {
@@ -622,6 +678,124 @@ fn find_char_on_line(textarea: &mut TextArea<'_>, spec: FindSpec, n: usize) -> b
   true
 }
 
+fn is_word_pos(textarea: &TextArea<'_>, row: usize, col: usize) -> bool {
+  textarea
+    .lines()
+    .get(row)
+    .and_then(|line| line.chars().nth(col))
+    .is_some_and(|c| !c.is_whitespace())
+}
+
+fn prev_pos(textarea: &TextArea<'_>, row: usize, col: usize) -> Option<(usize, usize)> {
+  if col > 0 {
+    Some((row, col - 1))
+  } else if row > 0 {
+    Some((row - 1, line_char_len(textarea, row - 1)))
+  } else {
+    None
+  }
+}
+
+fn next_pos(textarea: &TextArea<'_>, row: usize, col: usize) -> Option<(usize, usize)> {
+  let len = line_char_len(textarea, row);
+  if col < len {
+    Some((row, col + 1))
+  } else if row + 1 < textarea.lines().len() {
+    Some((row + 1, 0))
+  } else {
+    None
+  }
+}
+
+fn move_word_ws_forward(textarea: &mut TextArea<'_>) {
+  let cursor = textarea.cursor();
+  let mut row = cursor.0;
+  let mut col = cursor.1;
+  if is_word_pos(textarea, row, col) {
+    while let Some((nr, nc)) = next_pos(textarea, row, col) {
+      if is_word_pos(textarea, nr, nc) {
+        row = nr;
+        col = nc;
+      } else {
+        row = nr;
+        col = nc;
+        break;
+      }
+    }
+  }
+  while !is_word_pos(textarea, row, col) {
+    match next_pos(textarea, row, col) {
+      Some((nr, nc)) => {
+        row = nr;
+        col = nc;
+      },
+      None => {
+        let last = textarea.lines().len().saturating_sub(1);
+        jump_cursor(textarea, last, line_char_len(textarea, last));
+        return;
+      },
+    }
+  }
+  jump_cursor(textarea, row, col);
+}
+
+fn move_word_ws_back(textarea: &mut TextArea<'_>) {
+  let cursor = textarea.cursor();
+  let Some((mut row, mut col)) = prev_pos(textarea, cursor.0, cursor.1) else {
+    return;
+  };
+  while !is_word_pos(textarea, row, col) {
+    match prev_pos(textarea, row, col) {
+      Some((pr, pc)) => {
+        row = pr;
+        col = pc;
+      },
+      None => {
+        jump_cursor(textarea, 0, 0);
+        return;
+      },
+    }
+  }
+  while let Some((pr, pc)) = prev_pos(textarea, row, col) {
+    if is_word_pos(textarea, pr, pc) {
+      row = pr;
+      col = pc;
+    } else {
+      break;
+    }
+  }
+  jump_cursor(textarea, row, col);
+}
+
+fn move_word_ws_end(textarea: &mut TextArea<'_>) {
+  let cursor = textarea.cursor();
+  let Some((mut row, mut col)) = next_pos(textarea, cursor.0, cursor.1) else {
+    return;
+  };
+  while !is_word_pos(textarea, row, col) {
+    match next_pos(textarea, row, col) {
+      Some((nr, nc)) => {
+        row = nr;
+        col = nc;
+      },
+      None => {
+        let last = textarea.lines().len().saturating_sub(1);
+        jump_cursor(textarea, last, line_char_len(textarea, last));
+        return;
+      },
+    }
+  }
+  while let Some((nr, nc)) = next_pos(textarea, row, col) {
+    if is_word_pos(textarea, nr, nc) {
+      row = nr;
+      col = nc;
+    } else {
+      break;
+    }
+  }
+  jump_cursor(textarea, row, col);
+}
+
 impl Mode {
   pub fn is_visual(self) -> bool {
     matches!(self, Self::Visual | Self::VisualLine)
@@ -688,6 +862,8 @@ pub struct Vim {
   count: usize,
   find_pending: Option<FindPending>,
   last_find: Option<FindSpec>,
+  last_change: Option<LastChange>,
+  last_visual: Option<LastVisual>,
 }
 
 impl Vim {
@@ -700,6 +876,8 @@ impl Vim {
       count: 0,
       find_pending: None,
       last_find: None,
+      last_change: None,
+      last_visual: None,
     }
   }
 
@@ -734,6 +912,132 @@ impl Vim {
     (n > 0).then_some(n)
   }
 
+  fn remember_visual(&mut self, textarea: &TextArea<'_>) {
+    if !self.mode.is_visual() {
+      return;
+    }
+    self.last_visual = Some(LastVisual {
+      mode: self.mode,
+      anchor_row: self.visual_line_anchor,
+      cursor: (textarea.cursor().0, textarea.cursor().1),
+      range: textarea.selection_range(),
+    });
+  }
+
+  fn swap_visual_ends(&mut self, textarea: &mut TextArea<'_>) {
+    match self.mode {
+      Mode::VisualLine => {
+        let cursor_row = textarea.cursor().0;
+        let new_row = self.visual_line_anchor;
+        self.visual_line_anchor = cursor_row;
+        jump_cursor(textarea, new_row, 0);
+        select_visual_line(textarea, self.visual_line_anchor);
+        self.remember_visual(textarea);
+      },
+      Mode::Visual => {
+        let Some((start, end)) = textarea.selection_range() else {
+          return;
+        };
+        let cursor = textarea.cursor();
+        let other = if cursor == start { end } else { start };
+        textarea.cancel_selection();
+        jump_cursor(textarea, cursor.0, cursor.1);
+        textarea.start_selection();
+        jump_cursor(textarea, other.0, other.1);
+        self.remember_visual(textarea);
+      },
+      _ => {},
+    }
+  }
+
+  fn restore_last_visual(&mut self, textarea: &mut TextArea<'_>) -> Transition {
+    let Some(last) = self.last_visual else {
+      return Transition::Nop;
+    };
+    let cursor = clamp_pos(textarea, last.cursor);
+    match last.mode {
+      Mode::VisualLine => {
+        let last_row = textarea.lines().len().saturating_sub(1);
+        self.visual_line_anchor = last.anchor_row.min(last_row);
+        jump_cursor(textarea, cursor.0, cursor.1);
+        select_visual_line(textarea, self.visual_line_anchor);
+        let trans = self.change_mode(Mode::VisualLine);
+        self.remember_visual(textarea);
+        trans
+      },
+      Mode::Visual => {
+        if let Some((start, end)) = last.range {
+          let start = clamp_pos(textarea, start);
+          let end = clamp_pos(textarea, end);
+          let other = if cursor == start { end } else { start };
+          jump_cursor(textarea, other.0, other.1);
+          textarea.start_selection();
+          jump_cursor(textarea, cursor.0, cursor.1);
+        } else {
+          jump_cursor(textarea, cursor.0, cursor.1);
+          textarea.start_selection();
+        }
+        let trans = self.change_mode(Mode::Visual);
+        self.remember_visual(textarea);
+        trans
+      },
+      _ => Transition::Nop,
+    }
+  }
+
+  fn replay_change(&mut self, textarea: &mut TextArea<'_>) -> Transition {
+    let Some(change) = self.last_change else {
+      self.count = 0;
+      return Transition::Nop;
+    };
+    let change = if self.count > 0 { change.with_count(self.take_count()) } else { change };
+    self.last_change = Some(change);
+    match change {
+      LastChange::DeleteLines { count } => {
+        select_n_lines(textarea, count.max(1));
+        textarea.cut();
+        ensure_trailing_newline(textarea);
+        self.change_mode(Mode::Normal)
+      },
+      LastChange::DeleteChars { count } => {
+        for _ in 0..count.max(1) {
+          delete_char_under_cursor(textarea);
+        }
+        self.change_mode(Mode::Normal)
+      },
+      LastChange::Put { put, count } => {
+        refresh_yank_from_clipboard(textarea);
+        for _ in 0..count.max(1) {
+          paste_from_register(textarea, put);
+        }
+        self.change_mode(Mode::Normal)
+      },
+      LastChange::Join { count } => {
+        for _ in 0..count.max(1) {
+          if !join_line_with_next(textarea) {
+            break;
+          }
+        }
+        self.change_mode(Mode::Normal)
+      },
+      LastChange::Indent { times, lines } => {
+        let row = textarea.cursor().0;
+        indent_rows(textarea, row, row + lines.max(1).saturating_sub(1), times.max(1));
+        self.change_mode(Mode::Normal)
+      },
+      LastChange::Dedent { times, lines } => {
+        let row = textarea.cursor().0;
+        dedent_rows(textarea, row, row + lines.max(1).saturating_sub(1), times.max(1));
+        self.change_mode(Mode::Normal)
+      },
+      LastChange::Comment { lines } => {
+        let row = textarea.cursor().0;
+        toggle_comment_rows(textarea, row, row + lines.max(1).saturating_sub(1));
+        self.change_mode(Mode::Normal)
+      },
+    }
+  }
+
   fn finish_operator(
     &mut self,
     textarea: &mut TextArea<'_>,
@@ -750,9 +1054,18 @@ impl Vim {
         self.change_mode(Mode::Normal)
       },
       Mode::Operator('d') => {
+        let lines = if linewise_op {
+          let (start, end) = selection_rows(textarea, self.visual_line_anchor, self.mode, true);
+          Some(end.saturating_sub(start).saturating_add(1).max(1))
+        } else {
+          None
+        };
         textarea.cut();
         if linewise_op {
           ensure_trailing_newline(textarea);
+          if let Some(count) = lines {
+            self.last_change = Some(LastChange::DeleteLines { count });
+          }
         }
         self.change_mode(Mode::Normal)
       },
@@ -769,20 +1082,32 @@ impl Vim {
           selection_rows(textarea, self.visual_line_anchor, self.mode, linewise_op);
         textarea.cancel_selection();
         toggle_comment_rows(textarea, start, end);
+        self.last_change =
+          Some(LastChange::Comment { lines: end.saturating_sub(start).saturating_add(1).max(1) });
         self.change_mode(Mode::Normal)
       },
       Mode::Operator('>') => {
         let (start, end) =
           selection_rows(textarea, self.visual_line_anchor, self.mode, linewise_op);
         textarea.cancel_selection();
-        indent_rows(textarea, start, end, shift_repeat.max(1));
+        let times = shift_repeat.max(1);
+        indent_rows(textarea, start, end, times);
+        self.last_change = Some(LastChange::Indent {
+          times,
+          lines: end.saturating_sub(start).saturating_add(1).max(1),
+        });
         self.change_mode(Mode::Normal)
       },
       Mode::Operator('<') => {
         let (start, end) =
           selection_rows(textarea, self.visual_line_anchor, self.mode, linewise_op);
         textarea.cancel_selection();
-        dedent_rows(textarea, start, end, shift_repeat.max(1));
+        let times = shift_repeat.max(1);
+        dedent_rows(textarea, start, end, times);
+        self.last_change = Some(LastChange::Dedent {
+          times,
+          lines: end.saturating_sub(start).saturating_add(1).max(1),
+        });
         self.change_mode(Mode::Normal)
       },
       _ => Transition::Nop,
@@ -893,6 +1218,7 @@ impl Vim {
         {
           self.pending = Input::default();
           if self.mode.is_visual() {
+            self.remember_visual(textarea);
             let (start, end) = selection_rows(textarea, self.visual_line_anchor, self.mode, false);
             textarea.cancel_selection();
             toggle_comment_rows(textarea, start, end);
@@ -902,6 +1228,13 @@ impl Vim {
             textarea.start_selection();
             return self.change_mode(Mode::Operator('g'));
           }
+        }
+
+        if matches!(self.pending, Input { key: Key::Char('g'), ctrl: false, .. })
+          && matches!(input, Input { key: Key::Char('v'), ctrl: false, .. })
+        {
+          self.pending = Input::default();
+          return self.restore_last_visual(textarea);
         }
 
         let mut linewise_op = false;
@@ -922,6 +1255,11 @@ impl Vim {
           Input { key: Key::Char('w'), .. } => {
             move_n(textarea, CursorMove::WordForward, self.take_count())
           },
+          Input { key: Key::Char('W'), ctrl: false, .. } => {
+            for _ in 0..self.take_count() {
+              move_word_ws_forward(textarea);
+            }
+          },
           Input { key: Key::Char('e'), ctrl: false, .. }
             if matches!(self.mode, Mode::Operator(_)) =>
           {
@@ -930,8 +1268,26 @@ impl Vim {
           Input { key: Key::Char('e'), ctrl: false, .. } => {
             move_n(textarea, CursorMove::WordEnd, self.take_count())
           },
+          Input { key: Key::Char('E'), ctrl: false, .. } => {
+            for _ in 0..self.take_count() {
+              move_word_ws_end(textarea);
+            }
+            if matches!(self.mode, Mode::Operator(_))
+              && let Some((row, col)) = next_pos(textarea, textarea.cursor().0, textarea.cursor().1)
+            {
+              jump_cursor(textarea, row, col);
+            }
+          },
           Input { key: Key::Char('b'), ctrl: false, .. } => {
             move_n(textarea, CursorMove::WordBack, self.take_count())
+          },
+          Input { key: Key::Char('B'), ctrl: false, .. } => {
+            for _ in 0..self.take_count() {
+              move_word_ws_back(textarea);
+            }
+          },
+          Input { key: Key::Char('.'), ctrl: false, .. } if self.mode == Mode::Normal => {
+            return self.replay_change(textarea);
           },
           Input { key: Key::Char('^'), .. } => {
             let _ = self.take_count();
@@ -964,9 +1320,11 @@ impl Vim {
                 break;
               }
             }
+            self.last_change = Some(LastChange::Join { count: n });
             return self.change_mode(Mode::Normal);
           },
           Input { key: Key::Char('J'), ctrl: false, .. } if self.mode.is_visual() => {
+            self.remember_visual(textarea);
             let (start, end) = selection_rows(textarea, self.visual_line_anchor, self.mode, false);
             textarea.cancel_selection();
             jump_cursor(textarea, start, 0);
@@ -1030,19 +1388,23 @@ impl Vim {
             return self.change_mode(Mode::Insert);
           },
           Input { key: Key::Char('p'), .. } => {
+            self.remember_visual(textarea);
             refresh_yank_from_clipboard(textarea);
             let n = self.take_count();
             for _ in 0..n {
               paste_from_register(textarea, Put::After);
             }
+            self.last_change = Some(LastChange::Put { put: Put::After, count: n });
             return self.change_mode(Mode::Normal);
           },
           Input { key: Key::Char('P'), .. } => {
+            self.remember_visual(textarea);
             refresh_yank_from_clipboard(textarea);
             let n = self.take_count();
             for _ in 0..n {
               paste_from_register(textarea, Put::Before);
             }
+            self.last_change = Some(LastChange::Put { put: Put::Before, count: n });
             return self.change_mode(Mode::Normal);
           },
           Input { key: Key::Char('u'), ctrl: false, .. } => {
@@ -1057,6 +1419,7 @@ impl Vim {
             return self.change_mode(Mode::Replace);
           },
           Input { key: Key::Char('x'), .. } if self.mode.is_visual() => {
+            self.remember_visual(textarea);
             if self.mode == Mode::VisualLine {
               extend_selection_to_include_newline(textarea);
             } else {
@@ -1077,10 +1440,12 @@ impl Vim {
             for _ in 0..n {
               delete_char_under_cursor(textarea);
             }
+            self.last_change = Some(LastChange::DeleteChars { count: n });
             self.send_copy_action_with_text(textarea.yank_text());
             return self.change_mode(Mode::Normal);
           },
           Input { key: Key::Char('X'), .. } => {
+            self.remember_visual(textarea);
             if self.mode.is_visual() {
               if self.mode == Mode::VisualLine {
                 select_visual_line(textarea, self.visual_line_anchor);
@@ -1123,6 +1488,7 @@ impl Vim {
             return Transition::Pending(input);
           },
           Input { key: Key::Char('i'), .. } => {
+            self.remember_visual(textarea);
             textarea.cancel_selection();
             return self.change_mode(Mode::Insert);
           },
@@ -1133,6 +1499,7 @@ impl Vim {
             return Transition::Pending(input);
           },
           Input { key: Key::Char('a'), .. } => {
+            self.remember_visual(textarea);
             textarea.cancel_selection();
             if is_before_line_end(textarea) {
               textarea.move_cursor(CursorMove::Forward);
@@ -1142,9 +1509,14 @@ impl Vim {
             return self.change_mode(Mode::Insert);
           },
           Input { key: Key::Char('A'), .. } => {
+            self.remember_visual(textarea);
             textarea.cancel_selection();
             textarea.move_cursor(CursorMove::End);
             return self.change_mode(Mode::Insert);
+          },
+          Input { key: Key::Char('o'), ctrl: false, .. } if self.mode.is_visual() => {
+            self.swap_visual_ends(textarea);
+            return Transition::Nop;
           },
           Input { key: Key::Char('o'), .. } => {
             textarea.move_cursor(CursorMove::End);
@@ -1158,6 +1530,7 @@ impl Vim {
             return self.change_mode(Mode::Insert);
           },
           Input { key: Key::Char('I'), .. } => {
+            self.remember_visual(textarea);
             textarea.cancel_selection();
             textarea.move_cursor(CursorMove::Head);
             return self.change_mode(Mode::Insert);
@@ -1174,19 +1547,26 @@ impl Vim {
           },
           Input { key: Key::Char('v'), ctrl: false, .. } if self.mode == Mode::Normal => {
             textarea.start_selection();
-            return self.change_mode(Mode::Visual);
+            let trans = self.change_mode(Mode::Visual);
+            self.remember_visual(textarea);
+            return trans;
           },
           Input { key: Key::Char('v'), ctrl: false, .. } if self.mode == Mode::VisualLine => {
-            return self.change_mode(Mode::Visual);
+            let trans = self.change_mode(Mode::Visual);
+            self.remember_visual(textarea);
+            return trans;
           },
           Input { key: Key::Char('V'), ctrl: false, .. }
             if self.mode == Mode::Normal || self.mode == Mode::Visual =>
           {
             self.visual_line_anchor = textarea.cursor().0;
             select_visual_line(textarea, self.visual_line_anchor);
-            return self.change_mode(Mode::VisualLine);
+            let trans = self.change_mode(Mode::VisualLine);
+            self.remember_visual(textarea);
+            return trans;
           },
           Input { key: Key::Char('V'), ctrl: false, .. } if self.mode == Mode::VisualLine => {
+            self.remember_visual(textarea);
             textarea.cancel_selection();
             return self.change_mode(Mode::Normal);
           },
@@ -1195,6 +1575,7 @@ impl Vim {
           | Input { key: Key::Char('v'), ctrl: false, .. }
             if self.mode.is_visual() =>
           {
+            self.remember_visual(textarea);
             textarea.cancel_selection();
             return self.change_mode(Mode::Normal);
           },
@@ -1238,6 +1619,7 @@ impl Vim {
             return self.change_mode(Mode::Operator(op));
           },
           Input { key: Key::Char('>'), ctrl: false, .. } if self.mode.is_visual() => {
+            self.remember_visual(textarea);
             let n = self.take_count();
             let (start, end) = selection_rows(textarea, self.visual_line_anchor, self.mode, false);
             textarea.cancel_selection();
@@ -1245,6 +1627,7 @@ impl Vim {
             return self.change_mode(Mode::Normal);
           },
           Input { key: Key::Char('<'), ctrl: false, .. } if self.mode.is_visual() => {
+            self.remember_visual(textarea);
             let n = self.take_count();
             let (start, end) = selection_rows(textarea, self.visual_line_anchor, self.mode, false);
             textarea.cancel_selection();
@@ -1252,6 +1635,7 @@ impl Vim {
             return self.change_mode(Mode::Normal);
           },
           Input { key: Key::Char('y'), ctrl: false, .. } if self.mode.is_visual() => {
+            self.remember_visual(textarea);
             let restore = textarea.cursor();
             if self.mode == Mode::VisualLine {
               extend_selection_to_include_newline(textarea);
@@ -1267,6 +1651,7 @@ impl Vim {
             return self.change_mode(Mode::Normal);
           },
           Input { key: Key::Char('d'), ctrl: false, .. } if self.mode.is_visual() => {
+            self.remember_visual(textarea);
             if self.mode == Mode::VisualLine {
               extend_selection_to_include_newline(textarea);
             } else {
@@ -1279,6 +1664,7 @@ impl Vim {
             return self.change_mode(Mode::Normal);
           },
           Input { key: Key::Char('c'), ctrl: false, .. } if self.mode.is_visual() => {
+            self.remember_visual(textarea);
             if self.mode == Mode::VisualLine {
               extend_selection_to_include_newline(textarea);
             } else {
@@ -1300,6 +1686,7 @@ impl Vim {
             return self.change_mode(Mode::Insert);
           },
           Input { key: Key::Esc, .. } => {
+            self.remember_visual(textarea);
             textarea.cancel_selection();
             return self.change_mode(Mode::Normal);
           },
@@ -1312,6 +1699,9 @@ impl Vim {
         if self.mode == Mode::VisualLine {
           select_visual_line(textarea, self.visual_line_anchor);
         }
+        if self.mode.is_visual() {
+          self.remember_visual(textarea);
+        }
 
         self.finish_operator(textarea, linewise_op, shift_repeat)
       },
@@ -1322,6 +1712,10 @@ impl Vim {
               textarea.move_cursor(CursorMove::Back);
             }
             self.change_mode(Mode::Normal)
+          },
+          Input { key: Key::Char('w'), ctrl: true, alt: false, .. } => {
+            textarea.delete_word();
+            self.change_mode(Mode::Insert)
           },
           input => {
             textarea.input(input); // Use default key mappings in insert mode
@@ -1359,6 +1753,10 @@ mod tests {
 
   fn esc() -> Input {
     Input { key: Key::Esc, ctrl: false, alt: false, shift: false }
+  }
+
+  fn ctrl(c: char) -> Input {
+    Input { key: Key::Char(c), ctrl: true, alt: false, shift: false }
   }
 
   fn apply(vim: &mut Vim, textarea: &mut TextArea<'_>, c: char) {
@@ -1789,5 +2187,99 @@ mod tests {
     assert_eq!(textarea.cursor(), (0, 4));
     apply(&mut vim, &mut textarea, ',');
     assert_eq!(textarea.cursor(), (0, 1));
+  }
+
+  #[test]
+  fn dd_then_dot_repeats_the_line_delete() {
+    let mut vim = Vim::new(Mode::Normal);
+    let mut textarea = TextArea::from(["a", "b", "c"]);
+    apply_keys(&mut vim, &mut textarea, "dd");
+    assert_eq!(textarea.lines(), &["b", "c"]);
+    apply(&mut vim, &mut textarea, '.');
+    assert_eq!(textarea.lines(), &["c"]);
+    assert_eq!(vim.mode, Mode::Normal);
+  }
+
+  #[test]
+  fn counted_dot_replaces_the_stored_delete_count() {
+    let mut vim = Vim::new(Mode::Normal);
+    let mut textarea = TextArea::from(["a", "b", "c", "d"]);
+    apply_keys(&mut vim, &mut textarea, "dd");
+    assert_eq!(textarea.lines(), &["b", "c", "d"]);
+    apply_keys(&mut vim, &mut textarea, "2.");
+    assert_eq!(textarea.lines(), &["d"]);
+  }
+
+  #[test]
+  fn indent_then_dot_repeats_on_the_current_line() {
+    let mut vim = Vim::new(Mode::Normal);
+    let mut textarea = TextArea::from(["select 1"]);
+    textarea.set_tab_length(2);
+    apply_keys(&mut vim, &mut textarea, ">>");
+    apply(&mut vim, &mut textarea, '.');
+    assert_eq!(textarea.lines(), &["    select 1"]);
+  }
+
+  #[test]
+  fn gcc_then_dot_toggles_the_current_line() {
+    let mut vim = Vim::new(Mode::Normal);
+    let mut textarea = TextArea::from(["select 1", "select 2"]);
+    apply_keys(&mut vim, &mut textarea, "gcc");
+    apply(&mut vim, &mut textarea, 'j');
+    apply(&mut vim, &mut textarea, '.');
+    assert_eq!(textarea.lines(), &["-- select 1", "-- select 2"]);
+  }
+
+  #[test]
+  fn word_motion_hops_a_qualified_name() {
+    let mut vim = Vim::new(Mode::Normal);
+    let mut textarea = TextArea::from(["select schema.table from t"]);
+    apply(&mut vim, &mut textarea, 'W');
+    assert_eq!(textarea.cursor(), (0, 7));
+    apply(&mut vim, &mut textarea, 'W');
+    assert_eq!(textarea.cursor(), (0, 20));
+  }
+
+  #[test]
+  fn visual_o_swaps_the_cursor_to_the_other_end() {
+    let mut vim = Vim::new(Mode::Normal);
+    let mut textarea = TextArea::from(["a", "b", "c"]);
+    apply_keys(&mut vim, &mut textarea, "Vj");
+    assert_eq!(vim.mode, Mode::VisualLine);
+    assert_eq!(textarea.cursor().0, 1);
+    apply(&mut vim, &mut textarea, 'o');
+    assert_eq!(vim.mode, Mode::VisualLine);
+    assert_eq!(textarea.cursor().0, 0);
+    assert_eq!(textarea.selection_range(), Some(((0, 0), (1, 1))));
+  }
+
+  #[test]
+  fn gv_restores_the_last_visual_line_selection() {
+    let mut vim = Vim::new(Mode::Normal);
+    let mut textarea = TextArea::from(["select 1;", "select 2;"]);
+    apply_keys(&mut vim, &mut textarea, "Vjy");
+    assert_eq!(vim.mode, Mode::Normal);
+    apply_keys(&mut vim, &mut textarea, "gv");
+    assert_eq!(vim.mode, Mode::VisualLine);
+    assert_eq!(textarea.selection_range(), Some(((0, 0), (1, 9))));
+  }
+
+  #[test]
+  fn insert_ctrl_w_deletes_the_word_before_the_cursor() {
+    let mut vim = Vim::new(Mode::Insert);
+    let mut textarea = TextArea::from(["select foo"]);
+    textarea.move_cursor(CursorMove::End);
+    vim.transition(ctrl('w'), &mut textarea);
+    assert_eq!(vim.mode, Mode::Insert);
+    assert_eq!(textarea.lines(), &["select "]);
+  }
+
+  #[test]
+  fn normal_o_still_opens_a_line_below() {
+    let mut vim = Vim::new(Mode::Normal);
+    let mut textarea = TextArea::from(["select 1"]);
+    apply(&mut vim, &mut textarea, 'o');
+    assert_eq!(vim.mode, Mode::Insert);
+    assert_eq!(textarea.lines(), &["select 1", ""]);
   }
 }

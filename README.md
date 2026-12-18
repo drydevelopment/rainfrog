@@ -515,8 +515,11 @@ Vim keybindings in rainfrog can be found at [vim.rs](./src/vim.rs).
 | `l`, `→`          | Move cursor right 1 char               |
 | `1`–`9`           | Count prefix for motions and operators (`3j`, `2dd`, `10G`) |
 | `w`               | Move cursor to next start of word      |
+| `W`               | Move cursor to next whitespace WORD    |
 | `e`               | Move cursor to next end of word        |
+| `E`               | Move cursor to next end of whitespace WORD |
 | `b`               | Move cursor to previous start of word  |
+| `B`               | Move cursor to previous whitespace WORD |
 | `0`               | Move cursor to beginning of line (or a count digit) |
 | `^`               | Move cursor to first non-blank of line |
 | `$`               | Move cursor to end of line             |
@@ -528,9 +531,12 @@ Vim keybindings in rainfrog can be found at [vim.rs](./src/vim.rs).
 | `a`               | Insert after the cursor                |
 | `A`               | Enter insert mode at end of line       |
 | `o`               | Insert new line below and enter insert |
+| visual `o`        | Swap cursor and the other selection end |
 | `s`               | Substitute character and enter insert  |
 | `v`               | Enter visual (select) mode             |
 | `V`               | Enter visual-line mode and select line |
+| `gv`              | Restore the last visual selection      |
+| `.`               | Repeat the last change                 |
 | `r`               | Begin replace operation                |
 | `y`               | Begin yank (copy) operation            |
 | `Y`               | Yank the current line                  |
@@ -547,6 +553,7 @@ Vim keybindings in rainfrog can be found at [vim.rs](./src/vim.rs).
 | `;` / `,`         | Repeat / reverse last character find   |
 | `u`               | Undo                                   |
 | `Ctrl+r`          | Redo                                   |
+| Insert `Ctrl+w`   | Delete the word before the cursor      |
 | `Ctrl+e`          | Scroll down                            |
 | `Ctrl+y`          | Scroll up                              |
 | `Ctrl+f`*, `Alt+f`  | Save query to favorites                |

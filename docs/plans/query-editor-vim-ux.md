@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| **Status** | In progress (PR 2) |
+| **Status** | In progress (PR 3) |
 | **Author** | Doug Yoder (`drydevelopment`) |
 | **Date** | 2026-12-18 |
 | **Audience** | Maintainers of the `drydevelopment/rainfrog` fork |
@@ -18,7 +18,7 @@ The query editor’s Vim layer (`src/vim.rs`, used by `src/components/editor.rs`
 
 This plan is **not** “port Vim.” The target is: a Vim user editing SQL in rainfrog should not be surprised by the keys they hit every minute. Full Vim, macros, visual-block, marks, and named registers are out.
 
-Foundation + PR 1 shipped on `fix/vim-visual-line` (fork PR #3). PR 2 is `feat/vim-sql-motions` stacked on that branch.
+Foundation + PR 1 shipped on `fix/vim-visual-line` (fork PR #3). PR 2 is `feat/vim-sql-motions` (fork PR #4). PR 3 is `feat/vim-dot-repeat` stacked on PR 2.
 
 Three incremental slices after visual-line:
 
@@ -277,41 +277,39 @@ Later PRs assume this is merged (or stacked on it).
 
 ---
 
-This section is the implementation quality bar for **PR 2 only**. PR 3 stays out of this change. Branch: `feat/vim-sql-motions` off `fix/vim-visual-line`.
+This section is the implementation quality bar for **PR 3 only**. Branch: `feat/vim-dot-repeat` off `feat/vim-sql-motions`. `/` search stays out.
 
 ### Assumptions (open questions)
 
-- **`gc` is Operator `'g'` after `g` then `c`.** `gcc` is the doubled linewise form; `gcj` is a motion; visual `gc` toggles selected rows. `c` / `cc` in Normal stay change because `gc` is recognized from pending `g` before the change operator.
-- **Comment style is `-- `.** Not driver-aware; no MySQL `#`. Empty lines stay empty. Uncomment only when every non-empty selected line is already `--`.
-- **`2>>` indents the current line twice** (count is shift repeats). `>j` indents the selected line range once. Do not bind `Tab`.
-- **Find-char is current-line only.** Digits after `f`/`F`/`t`/`T` are the target character, not a count. Count comes before (`2f,`). Failed find is a no-op and cancels a pending operator.
-- **`%` skips `'...'` / `"..."` / `` `...` `` with a simple toggle from the start of the buffer.** Unmatched is a no-op. Do not parse SQL.
-- **`.` is Normal-mode changes only** when PR 3 lands. Insert-session repeat is later.
+- **`.` records Normal-mode changes only** via an explicit `LastChange` enum (`dd`, `x`, `p`/`P`, `J`, `>>`/`<<`, `gcc`). A new count on `.` replaces the stored count (`dd` then `2.` deletes two lines). Insert-session repeat (`i…Esc`, `s`, `cc`) is later.
+- **`W`/`B`/`E` are whitespace-separated WORDs** so `schema.table` is one hop. `w`/`b`/`e` stay punctuation-aware.
+- **Visual `o` swaps cursor and the other end.** VisualLine uses `visual_line_anchor`.
+- **`gv` restores the last Visual / VisualLine range** saved when leaving visual (before cut/cancel). Pending `g` then `v` is `gv`, not a new character visual.
+- **Insert `Ctrl+w`** calls `delete_word()`. Insert `Ctrl+u` stays the editor grouped-undo binding.
 - **`/` / `n` / `N` / `*` stay blocked** while keyword highlighting owns `set_search_pattern`.
 - **Do not steal** `q`, `Ctrl+c` (Normal), `Ctrl+f` / `Alt+f`, `Tab`, Insert `Ctrl+u`.
 
 ### Implementation order
 
-1. `%` pair jump (quoted skip) and `{`/`}` paragraphs.
-2. `J` (normal + visual / visual-line).
-3. `>>` / `<<` operators, visual indent, `2>>`.
-4. `gcc` / visual `gc` (`-- ` toggle); `gc` operator via pending `g`.
-5. `f`/`F`/`t`/`T`/`;`/`,` with last-find on `Vim`.
-6. `vim::tests` for the PR 2 list; README query-editor table.
-7. Verification commands below.
+1. `LastChange` + `.` replay for `dd` / `2.` / `>>` / `gcc`.
+2. `W`/`B`/`E` WORD motions.
+3. Visual `o` swap; `gv` last-visual restore.
+4. Insert `Ctrl+w`.
+5. `vim::tests` for the PR 3 list; README query-editor table.
+6. Verification commands below.
 
 ### Quality bar
 
 **Backend / API (Rust crate)**
-- New behavior has unit tests in `src/vim.rs` (`vim::tests`), same helpers as PR 1 (`apply` / `apply_keys`).
-- Cover the PR 2 test list: `%` on `count(id)` and unmatched; `%` skips a paren inside `'a(b)'`; `}` to the next CTE paragraph; `J` and visual `J`; `>>` / `<<` / `2>>`; `gcc` twice and blank lines; visual-line `gc`; `f,` / `;` / `,` on `a, b, c`.
-- Existing suite: `cargo test --workspace --all-features`. PR 1 and visual-line tests keep passing. `c` in Normal remains change (`cc` / `ciw`).
+- New behavior has unit tests in `src/vim.rs` (`vim::tests`), same helpers as PR 1–2 (`apply` / `apply_keys`).
+- Cover: `dd` then `.`; `2.`; `W` over `schema.table`; visual `o` swaps ends; `gv` after `Vjy`; Insert `Ctrl+w`.
+- Existing suite: `cargo test --workspace --all-features`. PR 1–2 tests keep passing. `o` in Normal still opens a line. `gg` still Top. `v` in Normal still enters Visual.
 
 **Frontend / client**
-- Does not apply. rainfrog is a terminal app. PR 2 is vim behavior; no editor render change.
+- Does not apply. rainfrog is a terminal app. PR 3 is vim behavior; no editor render change.
 
 **End-to-end**
-- Skip. No e2e harness. Manual TUI check is optional (`make dev`): parens, commas, indented lines, `--` comments on a short CTE.
+- Skip. No e2e harness. Manual TUI check is optional (`make dev`): `.` after `dd`/`gcc`/`>>`, `W` on a qualified name, `gv`, Insert `Ctrl+w`.
 
 **Style**
 - `cargo fmt --all --check`
@@ -319,8 +317,8 @@ This section is the implementation quality bar for **PR 2 only**. PR 3 stays out
 - Match surrounding 2-space indent (`.rustfmt.toml`). Do not silence clippy.
 
 **Regressions**
-- Most likely to break: `gg` (pending `g` still Top / counted line); `c` / `cc` / visual `c` as change; `Ctrl+f` favorites (`f` find is unchorded only); `q` abort; keyword `set_search_pattern`; counts on motions (`2j` still two lines, not mixed up with `2>>` shift repeats).
-- Baseline: PR 1 tests on `fix/vim-visual-line` already pass. Unrelated stash `wip: mac option-digit remap` stays popped only if the user asks.
+- Most likely to break: Normal `o` (visual `o` is swap only); `g` then `v` (`gv` vs enter Visual); `gg`; `w`/`b`/`e` punctuation words; Insert `Ctrl+u`; `q` abort; keyword `set_search_pattern`.
+- Baseline: PR 2 tests on `feat/vim-sql-motions` already pass. Unrelated stash `wip: mac option-digit remap` stays popped only if the user asks.
 
 ### Verification
 
