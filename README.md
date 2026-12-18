@@ -538,6 +538,13 @@ Vim keybindings in rainfrog can be found at [vim.rs](./src/vim.rs).
 | `x`               | Delete character under the cursor      |
 | `p`               | Paste after cursor / line below        |
 | `P`               | Paste before cursor / line above       |
+| `%`               | Jump to matching `()` `[]` `{}`        |
+| `{` / `}`         | Previous / next paragraph              |
+| `J`               | Join with the next line                |
+| `>>` / `<<`       | Indent / dedent line                   |
+| `gcc` / visual `gc` | Toggle `-- ` comment                 |
+| `f` / `F` / `t` / `T` | Find character on the line          |
+| `;` / `,`         | Repeat / reverse last character find   |
 | `u`               | Undo                                   |
 | `Ctrl+r`          | Redo                                   |
 | `Ctrl+e`          | Scroll down                            |
