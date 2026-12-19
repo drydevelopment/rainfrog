@@ -21,13 +21,18 @@ use worker::{Request, Worker, check_cancelled};
 use crate::cli::{Cli, Driver};
 
 use super::{
-  Database, DbTaskResult, Header, Headers, QueryResultsWithMetadata, Rows, builtin_functions,
+  Database, DbTaskResult, Header, Headers, QueryResultsWithMetadata, Rows, ScriptProgress,
+  ScriptStatementExec, builtin_functions,
 };
 use crate::completion::{TableColumns, TableRef, table_columns_from_rows};
 
 struct DuckDbTask {
   request: Request<Rows>,
   statement_type: Option<sqlparser::ast::Statement>,
+  sql: String,
+  remaining: Vec<ScriptStatementExec>,
+  index: usize,
+  total: usize,
 }
 
 #[derive(Default)]
@@ -58,10 +63,33 @@ impl Database for DuckDbDriver {
       },
     };
     self.abort_query().await?;
+    let sql = first_query.clone();
     let request = self
       .worker()?
       .submit(move |connection, cancelled| run_query(connection, &first_query, cancelled))?;
-    self.task = Some(DuckDbTask { request, statement_type });
+    self.task =
+      Some(DuckDbTask { request, statement_type, sql, remaining: Vec::new(), index: 0, total: 1 });
+    Ok(())
+  }
+
+  async fn start_script(&mut self, mut statements: Vec<ScriptStatementExec>) -> Result<()> {
+    if statements.is_empty() {
+      return Ok(());
+    }
+    self.abort_query().await?;
+    let total = statements.len();
+    let first = statements.remove(0);
+    let sql = first.sql.clone();
+    let request =
+      self.worker()?.submit(move |connection, cancelled| run_query(connection, &sql, cancelled))?;
+    self.task = Some(DuckDbTask {
+      request,
+      statement_type: first.statement_type,
+      sql: first.sql,
+      remaining: statements,
+      index: 0,
+      total,
+    });
     Ok(())
   }
 
@@ -80,8 +108,37 @@ impl Database for DuckDbDriver {
     let Some(task) = self.task.as_mut() else { return Ok(DbTaskResult::NoTask) };
     match task.request.try_result() {
       Ok(Some(rows)) => {
-        let task = self.task.take().unwrap();
-        Ok(DbTaskResult::Finished(QueryResultsWithMetadata::new(rows, task.statement_type)))
+        let mut task = self.task.take().unwrap();
+        let result = QueryResultsWithMetadata::new(rows, task.statement_type);
+        if task.total > 1 || !task.remaining.is_empty() {
+          let failed = result.results.is_err();
+          let done = failed || task.remaining.is_empty();
+          let progress = ScriptProgress {
+            result,
+            sql: task.sql.clone(),
+            index: task.index,
+            total: task.total,
+            done,
+          };
+          if !done {
+            let next = task.remaining.remove(0);
+            let sql = next.sql.clone();
+            let request = self
+              .worker()?
+              .submit(move |connection, cancelled| run_query(connection, &sql, cancelled))?;
+            self.task = Some(DuckDbTask {
+              request,
+              statement_type: next.statement_type,
+              sql: next.sql,
+              remaining: task.remaining,
+              index: task.index + 1,
+              total: task.total,
+            });
+          }
+          Ok(DbTaskResult::ScriptProgress(progress))
+        } else {
+          Ok(DbTaskResult::Finished(result))
+        }
       },
       Ok(None) => Ok(DbTaskResult::Pending),
       Err(error) => {
@@ -584,7 +641,14 @@ mod tests {
         fetch_rows(statement.query([])?, cancelled)
       })
       .unwrap();
-    driver.task = Some(DuckDbTask { request, statement_type: None });
+    driver.task = Some(DuckDbTask {
+      request,
+      statement_type: None,
+      sql: LONG_QUERY.to_owned(),
+      remaining: Vec::new(),
+      index: 0,
+      total: 1,
+    });
     prepared_rx.await.unwrap();
 
     let (aborted, ()) = timeout(Duration::from_secs(5), async {

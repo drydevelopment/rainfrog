@@ -22,7 +22,7 @@ use tracing::Instrument;
 
 use super::{
   Database, DbTaskResult, Driver, Header, Headers, QueryResultsWithMetadata, QueryTask, Rows,
-  Value, builtin_functions, vec_to_string,
+  ScriptProgress, ScriptStatementExec, Value, builtin_functions, vec_to_string,
 };
 use crate::completion::{TableColumns, TableRef, table_columns_from_rows};
 
@@ -37,6 +37,13 @@ enum PostgresTask {
     statement_type: Option<Statement>,
   },
   Query(QueryTask),
+  Script {
+    connect: Option<ConnectionTask>,
+    query: Option<QueryTask>,
+    conn: Option<Arc<Mutex<PoolConnection<Postgres>>>>,
+    statements: Vec<ScriptStatementExec>,
+    index: usize,
+  },
   TxConnect {
     handle: TransactionAcquireTask,
     first_query: String,
@@ -131,12 +138,42 @@ impl Database for PostgresDriver {
     Ok(())
   }
 
+  async fn start_script(&mut self, statements: Vec<ScriptStatementExec>) -> Result<()> {
+    if statements.is_empty() {
+      return Ok(());
+    }
+    let pool = self.pool.clone().unwrap();
+    self.task = Some(PostgresTask::Script {
+      connect: Some(tokio::spawn(
+        async move {
+          let conn = Arc::new(Mutex::new(pool.acquire().await?));
+          let pid = connection_pid(conn.lock().await.as_mut()).await?;
+          Ok((conn, pid))
+        }
+        .in_current_span(),
+      )),
+      query: None,
+      conn: None,
+      statements,
+      index: 0,
+    });
+    Ok(())
+  }
+
   async fn abort_query(&mut self) -> Result<bool> {
     match self.task.take() {
       Some(task) => {
         match task {
           PostgresTask::QueryConnect { handle, .. } => handle.abort(),
           PostgresTask::Query(handle) => handle.abort(),
+          PostgresTask::Script { connect, query, .. } => {
+            if let Some(handle) = connect {
+              handle.abort();
+            }
+            if let Some(handle) = query {
+              handle.abort();
+            }
+          },
           PostgresTask::TxConnect { handle, .. } => handle.abort(),
           PostgresTask::TxStart(handle) => handle.abort(),
           _ => {},
@@ -209,6 +246,109 @@ impl Database for PostgresDriver {
           self.querying_conn = None;
           self.querying_pid = None;
           (DbTaskResult::Finished(result), None)
+        }
+      },
+      Some(PostgresTask::Script { connect, query, conn, statements, index }) => {
+        if let Some(handle) = connect {
+          if !handle.is_finished() {
+            (
+              DbTaskResult::Pending,
+              Some(PostgresTask::Script { connect: Some(handle), query, conn, statements, index }),
+            )
+          } else {
+            match handle.await? {
+              Ok((acquired, pid)) => {
+                self.querying_conn = Some(acquired.clone());
+                self.querying_pid = Some(pid.to_string());
+                let current = &statements[index];
+                (
+                  DbTaskResult::Pending,
+                  Some(PostgresTask::Script {
+                    connect: None,
+                    query: Some(spawn_query_task(
+                      acquired.clone(),
+                      current.sql.clone(),
+                      current.statement_type.clone(),
+                    )),
+                    conn: Some(acquired),
+                    statements,
+                    index,
+                  }),
+                )
+              },
+              Err(e) => {
+                self.querying_conn = None;
+                self.querying_pid = None;
+                let current = &statements[index];
+                (
+                  DbTaskResult::ScriptProgress(ScriptProgress {
+                    result: QueryResultsWithMetadata::new(Err(e), current.statement_type.clone()),
+                    sql: current.sql.clone(),
+                    index,
+                    total: statements.len(),
+                    done: true,
+                  }),
+                  None,
+                )
+              },
+            }
+          }
+        } else if let Some(handle) = query {
+          if !handle.is_finished() {
+            (
+              DbTaskResult::Pending,
+              Some(PostgresTask::Script {
+                connect: None,
+                query: Some(handle),
+                conn,
+                statements,
+                index,
+              }),
+            )
+          } else {
+            let result = handle.await?;
+            let sql = statements[index].sql.clone();
+            let total = statements.len();
+            let done = result.results.is_err() || index + 1 >= total;
+            if done {
+              self.querying_conn = None;
+              self.querying_pid = None;
+              (
+                DbTaskResult::ScriptProgress(ScriptProgress {
+                  result,
+                  sql,
+                  index,
+                  total,
+                  done: true,
+                }),
+                None,
+              )
+            } else {
+              let next_index = index + 1;
+              let next = &statements[next_index];
+              let next_query = conn.as_ref().map(|acquired| {
+                spawn_query_task(acquired.clone(), next.sql.clone(), next.statement_type.clone())
+              });
+              (
+                DbTaskResult::ScriptProgress(ScriptProgress {
+                  result,
+                  sql,
+                  index,
+                  total,
+                  done: false,
+                }),
+                Some(PostgresTask::Script {
+                  connect: None,
+                  query: next_query,
+                  conn,
+                  statements,
+                  index: next_index,
+                }),
+              )
+            }
+          }
+        } else {
+          (DbTaskResult::NoTask, None)
         }
       },
       Some(PostgresTask::TxConnect {

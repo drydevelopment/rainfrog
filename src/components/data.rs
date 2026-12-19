@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
   action::Action,
-  app::AppState,
+  app::{AppState, DataPaneView, ExecutionLogLine, LogStatus},
   components::Component,
   config::Config,
   database::{Rows, header_to_vec, statement_type_string},
@@ -68,16 +68,55 @@ pub struct Data<'a> {
   explain_height: u16,
   explain_max_x_offset: u16,
   explain_max_y_offset: u16,
+  view: DataPaneView,
+  output_offset: u16,
 }
 
 fn error_text(error: &eyre::Report) -> String {
   format!("{error:#}")
 }
 
+fn format_execution_log(lines: &[ExecutionLogLine]) -> String {
+  let mut out = String::new();
+  for line in lines {
+    match line {
+      ExecutionLogLine::Separator(text) => {
+        if !out.is_empty() {
+          out.push('\n');
+        }
+        out.push_str(text);
+      },
+      ExecutionLogLine::Entry(entry) => {
+        if !out.is_empty() {
+          out.push('\n');
+        }
+        let time = entry.timestamp.format("%H:%M:%S");
+        let status = match &entry.status {
+          LogStatus::Ok => {
+            let rows = match entry.rows {
+              Some(1) => "1 row".to_owned(),
+              Some(n) => format!("{n} rows"),
+              None => "ok".to_owned(),
+            };
+            format!("{rows}   {}ms", entry.duration.num_milliseconds().max(0))
+          },
+          LogStatus::Error(message) => {
+            format!("ERROR: {message}   {}ms", entry.duration.num_milliseconds().max(0))
+          },
+        };
+        out.push_str(&format!("[{time}] {}\n           {status}", entry.sql_preview));
+      },
+    }
+  }
+  out
+}
+
 impl Data<'_> {
   pub fn new() -> Self {
     Data {
       command_tx: None,
+      view: DataPaneView::Results,
+      output_offset: 0,
       config: Config::default(),
       scrollable: ScrollTable::default(),
       data_state: DataState::Blank,
@@ -267,6 +306,24 @@ impl Data<'_> {
     }
     value.to_owned()
   }
+
+  fn pane_title_line(&self, focus_hint: &str, extra: &str) -> Line<'static> {
+    let results_style =
+      if self.view == DataPaneView::Results { Style::new().reversed() } else { Style::default() };
+    let output_style =
+      if self.view == DataPaneView::Output { Style::new().reversed() } else { Style::default() };
+    let mut spans = vec![
+      Span::raw(" 󰆼 "),
+      Span::styled("results", results_style),
+      Span::raw(" | "),
+      Span::styled("output", output_style),
+      Span::raw(focus_hint.to_owned()),
+    ];
+    if !extra.is_empty() {
+      spans.push(Span::raw(extra.to_owned()));
+    }
+    Line::from(spans)
+  }
 }
 
 impl<'a> SettableDataTable<'a> for Data<'a> {
@@ -358,6 +415,13 @@ impl<'a> SettableDataTable<'a> for Data<'a> {
 }
 
 impl Component for Data<'_> {
+  fn footer_status(&self, _app_state: &AppState) -> Option<String> {
+    Some(match self.view {
+      DataPaneView::Results => "results".to_owned(),
+      DataPaneView::Output => "output".to_owned(),
+    })
+  }
+
   fn register_action_handler(&mut self, tx: UnboundedSender<Action>) -> Result<()> {
     self.command_tx = Some(tx);
     Ok(())
@@ -399,6 +463,27 @@ impl Component for Data<'_> {
       return Ok(None);
     }
     let input = Input::from(key);
+    if self.view == DataPaneView::Output {
+      match input {
+        Input { key: Key::Char('j'), .. } | Input { key: Key::Down, .. } => {
+          self.output_offset = self.output_offset.saturating_add(1);
+          return Ok(None);
+        },
+        Input { key: Key::Char('k'), .. } | Input { key: Key::Up, .. } => {
+          self.output_offset = self.output_offset.saturating_sub(1);
+          return Ok(None);
+        },
+        Input { key: Key::Char('G'), .. } => {
+          self.output_offset = u16::MAX;
+          return Ok(None);
+        },
+        Input { key: Key::Char('g'), .. } => {
+          self.output_offset = 0;
+          return Ok(None);
+        },
+        _ => {},
+      }
+    }
     match input {
       Input { key: Key::Char('F'), .. } => {
         self.command_tx.clone().unwrap().send(Action::ToggleDataFullscreen)?;
@@ -528,29 +613,44 @@ impl Component for Data<'_> {
   }
 
   fn update(&mut self, action: Action, app_state: &AppState) -> Result<Option<Action>> {
-    if let Action::Query(query, confirmed, bypass) = action {
-      self.scrollable.reset_scroll();
-    } else if let Action::ExportData(format) = action {
-      let DataState::HasResults(rows) = &self.data_state else {
+    match action {
+      Action::ShowDataOutput => {
+        self.view = DataPaneView::Output;
+        self.output_offset = u16::MAX;
+      },
+      Action::ShowDataResults => {
+        self.view = DataPaneView::Results;
+      },
+      Action::Query(..) | Action::QueryScript { .. } => {
+        self.scrollable.reset_scroll();
+      },
+      Action::ExportData(_) => {
+        let DataState::HasResults(rows) = &self.data_state else {
+          self.command_tx.clone().unwrap().send(Action::ExportDataFinished)?;
+          return Ok(None);
+        };
+        let name = format!(
+          "rainfrog_export_{}_rows_{}.csv",
+          rows.rows.len(),
+          chrono::Utc::now().timestamp()
+        );
+        let mut writer = Writer::from_path(get_export_dir().join(name))?;
+        writer.write_record(header_to_vec(&rows.headers))?;
+        for row in &rows.rows {
+          writer.write_record(row)?;
+        }
+        writer.flush()?;
         self.command_tx.clone().unwrap().send(Action::ExportDataFinished)?;
-        return Ok(None);
-      };
-      let name =
-        format!("rainfrog_export_{}_rows_{}.csv", rows.rows.len(), chrono::Utc::now().timestamp());
-      let mut writer = Writer::from_path(get_export_dir().join(name))?;
-      writer.write_record(header_to_vec(&rows.headers))?;
-      for row in &rows.rows {
-        writer.write_record(row)?;
-      }
-      writer.flush()?;
-      self.command_tx.clone().unwrap().send(Action::ExportDataFinished)?;
-    } else if let Action::YankAll = action {
-      let DataState::HasResults(rows) = &self.data_state else {
-        return Ok(None);
-      };
-      let table_for_yank = TableForYank::new(rows, app_state).yank();
-      self.command_tx.clone().unwrap().send(Action::CopyData(table_for_yank))?;
-      self.scrollable.transition_selection_mode(Some(SelectionMode::Copied));
+      },
+      Action::YankAll => {
+        let DataState::HasResults(rows) = &self.data_state else {
+          return Ok(None);
+        };
+        let table_for_yank = TableForYank::new(rows, app_state).yank();
+        self.command_tx.clone().unwrap().send(Action::CopyData(table_for_yank))?;
+        self.scrollable.transition_selection_mode(Some(SelectionMode::Copied));
+      },
+      _ => {},
     }
     Ok(None)
   }
@@ -562,6 +662,24 @@ impl Component for Data<'_> {
       .keybindings
       .hint_for_action(app_state.focus, &Action::FocusData, "<alt+3>")
       .map_or_else(String::new, |hint| format!(" {hint}"));
+    if self.view == DataPaneView::Output {
+      let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(if focused { Style::new().green() } else { Style::new().dim() })
+        .title(self.pane_title_line(&focus_hint, ""));
+      let text = format_execution_log(&app_state.execution_log);
+      let line_count = text.lines().count() as u16;
+      let inner_height = block.inner(area).height;
+      let max_offset = line_count.saturating_sub(inner_height);
+      if self.output_offset == u16::MAX {
+        self.output_offset = max_offset;
+      } else {
+        self.output_offset = self.output_offset.min(max_offset);
+      }
+      let paragraph = Paragraph::new(text).block(block).scroll((self.output_offset, 0));
+      f.render_widget(paragraph, area);
+      return Ok(());
+    }
 
     let mut block = Block::default().borders(Borders::ALL).border_style(if focused {
       Style::new().green()
@@ -583,34 +701,27 @@ impl Component for Data<'_> {
     if let DataState::HasResults(Rows { rows, .. }) = &self.data_state {
       let (x, y) = self.scrollable.get_cell_offsets();
       let row = &rows[y];
-      let title_string = match self.scrollable.get_selection_mode() {
+      let extra = match self.scrollable.get_selection_mode() {
         Some(SelectionMode::Row) => {
-          format!(" 󰆼 results{focus_hint} (row {} of {})", y.saturating_add(1), rows.len())
+          format!(" (row {} of {})", y.saturating_add(1), rows.len())
         },
         Some(SelectionMode::Cell) => {
           let cell = row
             .get(x)
             .map(|c| Self::preview_text(c, TITLE_CELL_PREVIEW_MAX_CHARS))
             .unwrap_or_default();
-          format!(
-            " 󰆼 results{focus_hint} (row {} of {}) - {} ",
-            y.saturating_add(1),
-            rows.len(),
-            cell
-          )
+          format!(" (row {} of {}) - {} ", y.saturating_add(1), rows.len(), cell)
         },
-        Some(SelectionMode::Copied) => {
-          format!(" 󰆼 results{focus_hint} ({} rows) - copied! ", rows.len())
-        },
-        _ => format!(" 󰆼 results{focus_hint} ({} rows)", rows.len()),
+        Some(SelectionMode::Copied) => format!(" ({} rows) - copied! ", rows.len()),
+        _ => format!(" ({} rows)", rows.len()),
       };
-      block = block.title(title_string);
+      block = block.title(self.pane_title_line(&focus_hint, &extra));
     } else {
-      let title_string = match self.scrollable.get_selection_mode() {
-        Some(SelectionMode::Copied) => format!(" 󰆼 results{focus_hint} - copied! "),
-        _ => format!(" 󰆼 results{focus_hint}"),
+      let extra = match self.scrollable.get_selection_mode() {
+        Some(SelectionMode::Copied) => " - copied! ",
+        _ => "",
       };
-      block = block.title(title_string);
+      block = block.title(self.pane_title_line(&focus_hint, extra));
     }
 
     match &self.data_state {

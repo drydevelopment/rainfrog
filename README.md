@@ -516,12 +516,18 @@ kitty, it's `macos_option_as_alt yes` in the config.)
 <!-- TOC --><a name="query-editor"></a>
 #### query editor
 
+Long lines wrap at word boundaries (`WordOrGlyph`); tokens wider than the pane
+split so the camera stays on the left. Visual-line (`V`) parks on column 0;
+`$` / `l` / `f` still reach the end of the line.
+
 keybindings may not behave exactly like vim. the full list of active
 Vim keybindings in rainfrog can be found at [vim.rs](./src/vim.rs).
 
 | Keybinding        | Description                            |
 | ----------------- | -------------------------------------- |
-| `Alt+Enter`, `F5` | Execute query                          |
+| `Alt+Enter`, `F5` | Run the statement under the caret      |
+| `F9`, `Alt+Shift+Enter` | Run every statement in the buffer |
+| `?`, `F1`         | Help overlay for the focused pane      |
 | `Alt+e`, `F6`     | Edit query in external editor          |
 | `F7`              | Bypass parser to execute query (cannot rollback, no validation) |
 | `F8`              | Format the query editor buffer         |
@@ -615,6 +621,9 @@ Vim keybindings in rainfrog can be found at [vim.rs](./src/vim.rs).
 | ------------------------- | ------------------------------ |
 | `F`                       | maximize results with menu/tabs at minimum size; press again to restore the previous layout |
 | `P`                       | export results to csv          |
+| `o`                       | show the execution Output log  |
+| `r`                       | show the results grid          |
+| `Shift+c`                 | clear the session Output log   |
 | `j`, `↓`                  | scroll down by 1 row           |
 | `k`, `↑`                  | scroll up by 1 row             |
 | `h`, `←`                  | scroll left by 1 cell          |

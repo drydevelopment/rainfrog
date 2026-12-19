@@ -100,8 +100,25 @@ impl std::error::Error for ParseError {}
 
 pub type QueryTask = JoinHandle<QueryResultsWithMetadata>;
 
+#[derive(Debug, Clone)]
+pub struct ScriptStatementExec {
+  pub sql: String,
+  pub statement_type: Option<Statement>,
+}
+
+#[derive(Debug)]
+pub struct ScriptProgress {
+  pub result: QueryResultsWithMetadata,
+  pub sql: String,
+  pub index: usize,
+  pub total: usize,
+  pub done: bool,
+}
+
+#[derive(Debug)]
 pub enum DbTaskResult {
   Finished(QueryResultsWithMetadata),
+  ScriptProgress(ScriptProgress),
   ConfirmTx(Option<u64>, Option<Statement>, Option<Statement>),
   Pending,
   NoTask,
@@ -123,6 +140,9 @@ pub trait Database {
 
   /// Starts a query asynchronously. Poll its result via `get_query_results()`.
   async fn start_query(&mut self, query: String, bypass_parser: bool) -> Result<()>;
+
+  /// Runs statements in order on one connection. Poll via `get_query_results()`.
+  async fn start_script(&mut self, statements: Vec<ScriptStatementExec>) -> Result<()>;
 
   /// Cancels the active query or transaction. Stopping work in the database,
   /// in addition to cancelling the local task, must be implemented by the driver.
@@ -192,6 +212,39 @@ fn get_first_query(query: String, driver: Driver) -> Result<(String, Statement),
     },
     Err(e) => Err(ParseError::SqlParserError(e)),
   }
+}
+
+pub fn script_confirm_types(statements: &[String], driver: Driver) -> Result<(bool, Vec<String>)> {
+  let mut types = Vec::new();
+  for sql in statements {
+    if let (ExecutionType::Confirm | ExecutionType::Transaction, Some(statement)) =
+      get_execution_type(sql.clone(), false, driver)?
+    {
+      let name = statement_type_string(Some(statement)).to_uppercase();
+      if !types.contains(&name) {
+        types.push(name);
+      }
+    }
+  }
+  Ok((!types.is_empty(), types))
+}
+
+pub fn script_execs(
+  statements: Vec<String>,
+  bypass: bool,
+  driver: Driver,
+) -> Result<Vec<ScriptStatementExec>, ParseError> {
+  statements
+    .into_iter()
+    .map(|sql| {
+      if bypass {
+        Ok(ScriptStatementExec { sql, statement_type: None })
+      } else {
+        let (_, statement) = get_first_query(sql.clone(), driver)?;
+        Ok(ScriptStatementExec { sql, statement_type: Some(statement) })
+      }
+    })
+    .collect()
 }
 
 pub fn get_execution_type(

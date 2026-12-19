@@ -7,9 +7,12 @@ use crate::{app::AppState, database::Rows};
 pub mod confirm_bypass;
 pub mod confirm_export;
 pub mod confirm_query;
+pub mod confirm_script;
 pub mod confirm_tx;
 pub mod confirm_yank;
+pub mod execute_chooser;
 pub mod exporting;
+pub mod help;
 pub mod name_favorite;
 
 // since popups are meant to overlay the entire app and capture
@@ -27,6 +30,8 @@ pub enum PopUpPayload {
   ConfirmExport(bool),
   ConfirmYank(bool),
   NamedFavorite(String, Vec<String>),
+  SubmitQuery { query: String, bypass: bool, buffer: bool },
+  ConfirmScript { statements: Vec<String>, bypass: bool },
 }
 
 pub trait PopUp {
@@ -50,5 +55,17 @@ pub trait PopUp {
   #[allow(unused_variables)]
   fn get_actions_text(&self, app_state: &AppState) -> String {
     "".to_string()
+  }
+
+  fn get_title(&self) -> &'static str {
+    " Confirm Action "
+  }
+
+  fn area_percent(&self) -> (u16, u16) {
+    (50, 50)
+  }
+
+  fn cta_percent(&self) -> u16 {
+    50
   }
 }

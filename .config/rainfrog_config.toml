@@ -31,6 +31,8 @@ format_on_execute = false
 [keybindings.Menu]
 "<Ctrl-c>" = "Quit"
 "q" = "AbortQuery"
+"?" = "Help"
+"<F1>" = "Help"
 "<Alt-1>" = "FocusMenu"
 "<Alt-2>" = "FocusEditor"
 "<Alt-3>" = "FocusData"
@@ -55,6 +57,10 @@ format_on_execute = false
 "<F5>" = "SubmitEditorQuery"
 "<F7>" = "SubmitEditorQueryBypassParser"
 "<F8>" = "FormatQuery"
+"<F9>" = "SubmitEditorBuffer"
+"<Alt-shift-enter>" = "SubmitEditorBuffer"
+"?" = "Help"
+"<F1>" = "Help"
 "<Alt-1>" = "FocusMenu"
 "<Alt-2>" = "FocusEditor"
 "<Alt-3>" = "FocusData"
@@ -73,6 +79,8 @@ format_on_execute = false
 [keybindings.History]
 "<Ctrl-c>" = "Quit"
 "q" = "AbortQuery"
+"?" = "Help"
+"<F1>" = "Help"
 "<Alt-1>" = "FocusMenu"
 "<Alt-2>" = "FocusEditor"
 "<Alt-3>" = "FocusData"
@@ -92,6 +100,11 @@ format_on_execute = false
 [keybindings.Data]
 "<Ctrl-c>" = "Quit"
 "q" = "AbortQuery"
+"o" = "ShowDataOutput"
+"r" = "ShowDataResults"
+"<Shift-c>" = "ClearExecutionLog"
+"?" = "Help"
+"<F1>" = "Help"
 "<Alt-1>" = "FocusMenu"
 "<Alt-2>" = "FocusEditor"
 "<Alt-3>" = "FocusData"
@@ -111,6 +124,8 @@ format_on_execute = false
 [keybindings.Favorites]
 "<Ctrl-c>" = "Quit"
 "q" = "AbortQuery"
+"?" = "Help"
+"<F1>" = "Help"
 "<Alt-1>" = "FocusMenu"
 "<Alt-2>" = "FocusEditor"
 "<Alt-3>" = "FocusData"
@@ -129,3 +144,5 @@ format_on_execute = false
 
 [keybindings.PopUp]
 "<Ctrl-c>" = "Quit"
+"?" = "Help"
+"<F1>" = "Help"

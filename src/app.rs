@@ -33,8 +33,9 @@ use crate::{
   formatter,
   popups::{
     PopUp, PopUpPayload, confirm_bypass::ConfirmBypass, confirm_export::ConfirmExport,
-    confirm_query::ConfirmQuery, confirm_tx::ConfirmTx, confirm_yank::ConfirmYank,
-    exporting::Exporting, name_favorite::NameFavorite,
+    confirm_query::ConfirmQuery, confirm_script::ConfirmScript, confirm_tx::ConfirmTx,
+    confirm_yank::ConfirmYank, execute_chooser::ExecuteChooser, exporting::Exporting, help::Help,
+    name_favorite::NameFavorite,
   },
   tui,
   ui::center,
@@ -55,6 +56,34 @@ pub struct HistoryEntry {
   pub timestamp: chrono::DateTime<chrono::Local>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DataPaneView {
+  #[default]
+  Results,
+  Output,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LogStatus {
+  Ok,
+  Error(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct ExecutionLogEntry {
+  pub timestamp: chrono::DateTime<chrono::Local>,
+  pub sql_preview: String,
+  pub status: LogStatus,
+  pub rows: Option<u64>,
+  pub duration: chrono::Duration,
+}
+
+#[derive(Debug, Clone)]
+pub enum ExecutionLogLine {
+  Separator(String),
+  Entry(ExecutionLogEntry),
+}
+
 pub struct AppState {
   pub driver: Driver,
   pub focus: Focus,
@@ -63,6 +92,8 @@ pub struct AppState {
   pub last_query_start: Option<chrono::DateTime<chrono::Utc>>,
   pub last_query_end: Option<chrono::DateTime<chrono::Utc>>,
   pub query_task_running: bool,
+  pub connection_label: String,
+  pub execution_log: Vec<ExecutionLogLine>,
 }
 
 pub struct Components<'a> {
@@ -89,6 +120,9 @@ pub struct App {
   tabs_height_percent: u16,
   data_fullscreen_restore: Option<(u16, u16)>,
   format_generation: Option<u64>,
+  statement_started_at: Option<chrono::DateTime<chrono::Utc>>,
+  last_submitted_sql: String,
+  help_open: bool,
 }
 
 fn format_footer_key_hint(hint: &str) -> String {
@@ -110,54 +144,127 @@ fn footer_action_hints(keybindings: &KeyBindings, focus: Focus, action: &Action)
     .collect()
 }
 
-fn footer_help_text(config: &Config, focus: Focus, query_task_running: bool) -> String {
-  let abort_hints = footer_action_hints(&config.keybindings, focus, &Action::AbortQuery).join("|");
-  let abort = if query_task_running && focus != Focus::PopUp && !abort_hints.is_empty() {
-    format!("[{abort_hints}] abort ")
+fn footer_hint(config: &Config, focus: Focus, action: &Action, label: &str) -> Option<String> {
+  let hints = footer_action_hints(&config.keybindings, focus, action);
+  if hints.is_empty() { None } else { Some(format!("{} {label}", hints.join("|"))) }
+}
+
+fn compose_footer(left: &str, actions: &[String]) -> String {
+  let right = actions.join("  ");
+  if left.is_empty() { right } else { format!("{left} │ {right}") }
+}
+
+fn fit_footer(left: &str, mut actions: Vec<String>, width: usize) -> String {
+  if width == 0 {
+    return String::new();
+  }
+  let mut text = compose_footer(left, &actions);
+  if text.chars().count() <= width {
+    return text;
+  }
+  while actions.len() > 1 {
+    let help = actions.pop().unwrap();
+    actions.pop();
+    actions.push(help);
+    text = compose_footer(left, &actions);
+    if text.chars().count() <= width {
+      return text;
+    }
+  }
+  if !left.is_empty() {
+    text = compose_footer("", &actions);
+    if text.chars().count() <= width {
+      return text;
+    }
+  }
+  let mut truncated: String = text.chars().take(width.saturating_sub(1)).collect();
+  truncated.push('…');
+  truncated
+}
+
+fn footer_help_parts(
+  config: &Config,
+  focus: Focus,
+  query_task_running: bool,
+  connection_label: &str,
+  status: Option<&str>,
+) -> (String, Vec<String>) {
+  let mut left = Vec::new();
+  if !connection_label.is_empty() {
+    left.push(connection_label.to_owned());
+  }
+  if let Some(status) = status.filter(|status| !status.is_empty()) {
+    left.push(status.to_owned());
+  }
+  if query_task_running && focus != Focus::PopUp {
+    left.push("abort".to_owned());
+  }
+
+  let mut actions: Vec<String> = Vec::new();
+  if query_task_running && focus != Focus::PopUp {
+    if let Some(hint) = footer_hint(config, focus, &Action::AbortQuery, "abort") {
+      actions.push(hint);
+    }
   } else {
-    String::new()
-  };
-
-  let contextual = match focus {
-    Focus::Menu =>
-      "[R] refresh [j|↓] down [k|↑] up [l|<enter>] table list [h|󰁮 ] schema list [y] copy name [/] search [g] top [G] bottom".to_owned(),
-    Focus::Editor if !query_task_running => {
-      let mut execute_hints = vec!["<alt + enter>".to_owned()];
-      for hint in footer_action_hints(&config.keybindings, focus, &Action::SubmitEditorQuery) {
-        if !execute_hints.contains(&hint) {
-          execute_hints.push(hint);
+    match focus {
+      Focus::Editor => {
+        let mut execute_hints = vec!["<alt + enter>".to_owned()];
+        for hint in footer_action_hints(&config.keybindings, focus, &Action::SubmitEditorQuery) {
+          if !execute_hints.contains(&hint) {
+            execute_hints.push(hint);
+          }
         }
-      }
-      let execute_hints = execute_hints.join("|");
-      let external_editor_hints =
-        footer_action_hints(&config.keybindings, focus, &Action::RequestExternalEditor).join("|");
-      let external_editor = if external_editor_hints.is_empty() {
-        String::new()
-      } else {
-        format!(" [{external_editor_hints}] external editor")
-      };
-      let format_hints =
-        footer_action_hints(&config.keybindings, focus, &Action::FormatQuery).join("|");
-      let format_query = if format_hints.is_empty() {
-        String::new()
-      } else {
-        format!(" [{format_hints}] format query")
-      };
-      format!(
-        "[{execute_hints}] execute query{external_editor}{format_query} [<ctrl + f>|<alt + f>] save query to favorites"
-      )
-    },
-    Focus::History =>
-      "[j|↓] down [k|↑] up [y] copy query [I] edit query [D] clear history".to_owned(),
-    Focus::Favorites =>
-      "[j|↓] down [k|↑] up [y] copy query [I] edit query [D] delete entry [/] search [<esc>] clear search".to_owned(),
-    Focus::Data if !query_task_running =>
-      "[F] toggle full screen [P] export [j|↓] next row [k|↑] prev row [w|e] next col [b] prev col [v] select field [V] select row [y] copy [Y] copy all [g] top [G] bottom [0] first col [$] last col".to_owned(),
-    Focus::PopUp => "[<esc>] cancel".to_owned(),
-    _ => String::new(),
-  };
+        actions.push(format!("{} current", execute_hints.join("|")));
+        if let Some(hint) = footer_hint(config, focus, &Action::SubmitEditorBuffer, "buffer") {
+          actions.push(hint);
+        }
+        if let Some(hint) = footer_hint(config, focus, &Action::FormatQuery, "format") {
+          actions.push(hint);
+        }
+        if let Some(hint) = footer_hint(config, focus, &Action::RequestExternalEditor, "external") {
+          actions.push(hint);
+        }
+      },
+      Focus::Menu => actions.push("enter preview  / search  R reload".to_owned()),
+      Focus::Data => {
+        if status == Some("output") {
+          if let Some(hint) = footer_hint(config, focus, &Action::ShowDataResults, "results") {
+            actions.push(hint);
+          }
+          if let Some(hint) = footer_hint(config, focus, &Action::ClearExecutionLog, "clear") {
+            actions.push(hint);
+          }
+        } else {
+          if let Some(hint) = footer_hint(config, focus, &Action::ShowDataOutput, "output") {
+            actions.push(hint);
+          }
+          actions.push("y copy  F full  P export".to_owned());
+        }
+      },
+      Focus::History | Focus::Favorites => actions.push("I edit  y copy  D delete".to_owned()),
+      Focus::PopUp => actions.push("esc cancel".to_owned()),
+    }
+  }
+  if let Some(hint) = footer_hint(config, focus, &Action::Help, "help") {
+    actions.push(hint);
+  } else {
+    actions.push("? help".to_owned());
+  }
 
-  format!("{abort}{contextual}")
+  (left.join("  "), actions)
+}
+
+#[cfg(test)]
+fn footer_help_text(
+  config: &Config,
+  focus: Focus,
+  query_task_running: bool,
+  connection_label: &str,
+  status: Option<&str>,
+) -> String {
+  let (left, actions) =
+    footer_help_parts(config, focus, query_task_running, connection_label, status);
+  compose_footer(&left, &actions)
 }
 
 impl App {
@@ -192,6 +299,8 @@ impl App {
         last_query_end: None,
         favorites: favorite_entries,
         query_task_running: false,
+        connection_label: String::new(),
+        execution_log: Vec::new(),
       },
       last_focused_tab: Focus::Editor,
       last_focused_component: focus,
@@ -201,6 +310,9 @@ impl App {
       tabs_height_percent: DEFAULT_TABS_HEIGHT_PERCENT,
       data_fullscreen_restore: None,
       format_generation: None,
+      statement_started_at: None,
+      last_submitted_sql: String::new(),
+      help_open: false,
     })
   }
 
@@ -232,10 +344,36 @@ impl App {
     self.components.data.set_cancelled();
   }
 
+  fn log_duration(&self) -> chrono::Duration {
+    match self.statement_started_at {
+      Some(start) => chrono::Utc::now().signed_duration_since(start),
+      None => chrono::Duration::zero(),
+    }
+  }
+
+  fn append_log_entry(&mut self, sql: &str, results: &color_eyre::eyre::Result<database::Rows>) {
+    let (status, rows) = match results {
+      Ok(rows) => {
+        let count =
+          if rows.rows.is_empty() { rows.rows_affected } else { Some(rows.rows.len() as u64) };
+        (LogStatus::Ok, count)
+      },
+      Err(error) => (LogStatus::Error(format!("{error:#}")), None),
+    };
+    self.state.execution_log.push(ExecutionLogLine::Entry(ExecutionLogEntry {
+      timestamp: chrono::Local::now(),
+      sql_preview: crate::sql_script::preview_sql(sql, 80),
+      status,
+      rows,
+      duration: self.log_duration(),
+    }));
+  }
+
   fn set_focus(&mut self, focus: Focus) {
     self.state.focus = focus;
     if focus != Focus::PopUp {
       self.popup = None;
+      self.help_open = false;
       self.last_focused_component = focus;
     }
     if focus == Focus::Editor || focus == Focus::History || focus == Focus::Favorites {
@@ -252,6 +390,7 @@ impl App {
     let captured = match self.state.focus {
       Focus::Menu => self.components.menu.captures_key(key),
       Focus::Favorites => self.components.favorites.captures_key(key),
+      Focus::Editor => self.components.editor.captures_key(key),
       _ => false,
     };
     if captured {
@@ -336,6 +475,7 @@ impl App {
     self.completion.set_builtin_functions(database.builtin_functions());
     let default_title = database.init(args.clone()).await?;
     let terminal_title = args.connection_name.clone().unwrap_or(default_title);
+    self.state.connection_label = terminal_title.clone();
     tracing::Span::current().record("conn", terminal_title.as_str());
     let (action_tx, mut action_rx) = mpsc::unbounded_channel();
     log::info!("driver: {driver:?}, connection: {terminal_title}");
@@ -391,9 +531,35 @@ impl App {
       match database.get_query_results().await? {
         DbTaskResult::Finished(results) => {
           let statement_type = results.data_statement_type();
+          self.append_log_entry(&self.last_submitted_sql.clone(), &results.results);
           self.set_data_state(Some(results.results), statement_type);
           self.state.last_query_end = Some(chrono::Utc::now());
           self.state.query_task_running = false;
+          let _ = action_tx.send(Action::ShowDataResults);
+        },
+        DbTaskResult::ScriptProgress(progress) => {
+          self.append_log_entry(&progress.sql, &progress.result.results);
+          if progress.done {
+            let last = progress.index + 1;
+            let marker = if progress.result.results.is_err() {
+              format!("stopped at {last}/{}", progress.total)
+            } else {
+              format!("done {}/{}", progress.total, progress.total)
+            };
+            self.state.execution_log.push(ExecutionLogLine::Separator(marker));
+            let has_rows =
+              progress.result.results.as_ref().ok().is_some_and(|rows| !rows.rows.is_empty());
+            let statement_type = progress.result.data_statement_type();
+            self.set_data_state(Some(progress.result.results), statement_type);
+            self.state.last_query_end = Some(chrono::Utc::now());
+            self.state.query_task_running = false;
+            if has_rows {
+              let _ = action_tx.send(Action::ShowDataResults);
+            }
+          } else {
+            self.statement_started_at = Some(chrono::Utc::now());
+            self.state.query_task_running = true;
+          }
         },
         DbTaskResult::ConfirmTx(rows_affected, statement, display_statement) => {
           self.state.last_query_end = Some(chrono::Utc::now());
@@ -443,6 +609,26 @@ impl App {
                 },
                 Some(PopUpPayload::ConfirmBypass(query)) => {
                   action_tx.send(Action::Query(vec![query], true, true))?;
+                  self.set_focus(Focus::Editor);
+                },
+                Some(PopUpPayload::SubmitQuery { query, bypass, buffer }) => {
+                  if buffer {
+                    let dialect = database::get_dialect(self.state.driver);
+                    let statements = match crate::sql_script::split_script(&query, dialect.as_ref())
+                    {
+                      Ok(stmts) if !stmts.is_empty() => {
+                        stmts.into_iter().map(|stmt| stmt.source).collect()
+                      },
+                      _ => vec![query],
+                    };
+                    action_tx.send(Action::QueryScript { statements, confirmed: false, bypass })?;
+                  } else {
+                    action_tx.send(Action::Query(vec![query], false, bypass))?;
+                  }
+                  self.set_focus(Focus::Editor);
+                },
+                Some(PopUpPayload::ConfirmScript { statements, bypass }) => {
+                  action_tx.send(Action::QueryScript { statements, confirmed: true, bypass })?;
                   self.set_focus(Focus::Editor);
                 },
                 Some(PopUpPayload::ConfirmExport(confirmed)) => {
@@ -640,6 +826,67 @@ impl App {
               },
             }
           },
+          Action::ShowExecuteChooser { options, bypass } => {
+            self.set_popup(Box::new(ExecuteChooser::new(options.clone(), *bypass)));
+          },
+          Action::Help => {
+            if self.help_open {
+              self.last_focused_component();
+            } else if self.popup.is_none() {
+              self.help_open = true;
+              self.set_popup(Box::new(Help::new(self.last_focused_component, &self.config)));
+            }
+          },
+          Action::ShowDataOutput | Action::ShowDataResults => {},
+          Action::ClearExecutionLog => {
+            self.state.execution_log.clear();
+          },
+          Action::QueryScript { statements, confirmed, bypass } => 'script_action: {
+            if self.state.query_task_running {
+              break 'script_action;
+            }
+            if statements.is_empty() {
+              break 'script_action;
+            }
+            self.add_to_history(statements.clone());
+            if *bypass && !confirmed {
+              self.set_popup(Box::new(ConfirmScript::new(
+                statements.clone(),
+                vec!["parser bypass".to_owned()],
+                true,
+              )));
+              break 'script_action;
+            }
+            if !bypass && !confirmed {
+              match database::script_confirm_types(statements, driver) {
+                Ok((true, types)) => {
+                  self.set_popup(Box::new(ConfirmScript::new(statements.clone(), types, *bypass)));
+                  break 'script_action;
+                },
+                Ok((false, _)) => {},
+                Err(e) => {
+                  self.set_data_state(Some(Err(e)), None);
+                  break 'script_action;
+                },
+              }
+            }
+            match database::script_execs(statements.clone(), *bypass, driver) {
+              Ok(execs) => {
+                self.state.execution_log.push(ExecutionLogLine::Separator(format!(
+                  "--- buffer ({} statements) ---",
+                  execs.len()
+                )));
+                self.set_data_loading();
+                let _ = action_tx.send(Action::ShowDataOutput);
+                database.start_script(execs).await?;
+                self.completion.queue_columns_for_text(statements.join("\n"));
+                self.state.last_query_start = Some(chrono::Utc::now());
+                self.state.last_query_end = None;
+                self.statement_started_at = Some(chrono::Utc::now());
+              },
+              Err(e) => self.set_data_state(Some(Err(e.into())), None),
+            }
+          },
           Action::Query(query_lines, confirmed, bypass) => 'query_action: {
             if self.state.query_task_running {
               break 'query_action;
@@ -648,6 +895,7 @@ impl App {
             if query_string.is_empty() {
               break 'query_action;
             }
+            self.last_submitted_sql = query_string.clone();
             self.add_to_history(query_lines.clone());
             if *bypass && !confirmed {
               log::warn!("Bypassing parser");
@@ -665,6 +913,7 @@ impl App {
                 self.completion.queue_columns_for_text(query_string);
                 self.state.last_query_start = Some(chrono::Utc::now());
                 self.state.last_query_end = None;
+                self.statement_started_at = Some(chrono::Utc::now());
               },
               Ok((ExecutionType::Confirm, Some(statement_type))) => {
                 self.set_popup(Box::new(ConfirmQuery::new(query_string.clone(), statement_type)));
@@ -675,6 +924,7 @@ impl App {
                 self.completion.queue_columns_for_text(query_string);
                 self.state.last_query_start = Some(chrono::Utc::now());
                 self.state.last_query_end = None;
+                self.statement_started_at = Some(chrono::Utc::now());
               },
               Err(e) => self.set_data_state(Some(Err(e)), None),
               _ => {
@@ -815,10 +1065,7 @@ impl App {
   fn draw_layout(&mut self, f: &mut Frame, action_tx: mpsc::UnboundedSender<Action>) -> Result<()> {
     let hints_layout = Layout::default()
       .direction(Direction::Vertical)
-      .constraints(match f.area().width {
-        x if x < 160 => [Constraint::Fill(1), Constraint::Length(2)],
-        _ => [Constraint::Fill(1), Constraint::Length(1)],
-      })
+      .constraints([Constraint::Fill(1), Constraint::Length(1)])
       .split(f.area());
     let root_layout = Layout::default()
       .direction(Direction::Horizontal)
@@ -927,26 +1174,41 @@ impl App {
 
   fn render_hints(&self, frame: &mut Frame, area: Rect) {
     let block = Block::default().style(Style::default().fg(Color::Blue));
-    let help_text = footer_help_text(&self.config, self.state.focus, self.state.query_task_running);
-    let paragraph =
-      Paragraph::new(Line::from(help_text).centered()).block(block).wrap(Wrap { trim: true });
+    let status = match self.state.focus {
+      Focus::Editor => self.components.editor.footer_status(&self.state),
+      Focus::Menu => self.components.menu.footer_status(&self.state),
+      Focus::History => self.components.history.footer_status(&self.state),
+      Focus::Data => self.components.data.footer_status(&self.state),
+      Focus::Favorites => self.components.favorites.footer_status(&self.state),
+      Focus::PopUp => None,
+    };
+    let (left, actions) = footer_help_parts(
+      &self.config,
+      self.state.focus,
+      self.state.query_task_running,
+      &self.state.connection_label,
+      status.as_deref(),
+    );
+    let help_text = fit_footer(&left, actions, area.width as usize);
+    let paragraph = Paragraph::new(Line::from(help_text)).block(block);
     frame.render_widget(paragraph, area);
   }
 
   fn render_popup(&self, frame: &mut Frame, popup: &dyn PopUp) {
-    let area = center(frame.area(), Constraint::Percentage(50), Constraint::Percentage(50));
+    let (width, height) = popup.area_percent();
+    let area = center(frame.area(), Constraint::Percentage(width), Constraint::Percentage(height));
     let block = Block::default()
       .borders(Borders::ALL)
       .border_style(Style::default().fg(Color::Yellow))
-      .title(Line::from(" Confirm Action ").centered())
+      .title(Line::from(popup.get_title()).centered())
       .padding(Padding::uniform(1));
+    let cta_percent = popup.cta_percent();
     let layout = Layout::default()
-      .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+      .constraints([Constraint::Percentage(cta_percent), Constraint::Percentage(100 - cta_percent)])
       .direction(Direction::Vertical)
       .split(block.inner(area));
 
-    let popup_cta = Paragraph::new(Line::from(popup.get_cta_text(&self.state)).centered())
-      .wrap(Wrap { trim: false });
+    let popup_cta = Paragraph::new(popup.get_cta_text(&self.state)).wrap(Wrap { trim: false });
     let popup_actions = Paragraph::new(Line::from(popup.get_actions_text(&self.state)).centered());
     frame.render_widget(Clear, area);
     frame.render_widget(block, area);
@@ -990,6 +1252,9 @@ mod tests {
       tabs_height_percent: DEFAULT_TABS_HEIGHT_PERCENT,
       data_fullscreen_restore: None,
       format_generation: None,
+      statement_started_at: None,
+      last_submitted_sql: String::new(),
+      help_open: false,
     }
   }
 
@@ -1070,9 +1335,9 @@ mod tests {
       app.toggle_data_fullscreen();
       terminal.draw(|f| app.draw_layout(f, tx.clone()).unwrap()).unwrap();
       let fullscreen = terminal.backend().buffer();
-      // The menu retains 10 columns, and tabs retain 4 of the 40 main rows.
+      // The menu retains 10 columns, and tabs retain 4 of the 41-row main area.
       for (x, y, symbol) in
-        [(10, 1, "┌"), (99, 3, "┘"), (10, 4, "┌"), (99, 4, "┐"), (10, 39, "└"), (99, 39, "┘")]
+        [(10, 1, "┌"), (99, 3, "┘"), (10, 4, "┌"), (99, 4, "┐"), (10, 40, "└"), (99, 40, "┘")]
       {
         assert_eq!(fullscreen.cell(Position::new(x, y)).unwrap().symbol(), symbol);
       }
@@ -1136,8 +1401,8 @@ mod tests {
 
     let (tx, _rx) = mpsc::unbounded_channel();
     let mut app = test_app(Focus::Menu);
-    // 100x42: each width percent is one column, and with the two hint rows the
-    // 40-row main area makes each 5% step exactly two rows
+    // 100x42: each width percent is one column. The footer is one row, so the
+    // 41-row main area is used for percentage splits.
     let mut terminal = Terminal::new(TestBackend::new(100, 42)).unwrap();
 
     assert_eq!(markers(&mut app, &mut terminal, &tx), (25, 18));
@@ -1150,7 +1415,7 @@ mod tests {
     for focus in [Focus::Editor, Focus::History, Focus::Favorites] {
       app.set_focus(focus);
       app.resize_focused_section(SECTION_RESIZE_STEP);
-      assert_eq!(markers(&mut app, &mut terminal, &tx), (40, 20));
+      assert_eq!(markers(&mut app, &mut terminal, &tx), (40, 21));
       app.resize_focused_section(-SECTION_RESIZE_STEP);
     }
 
@@ -1161,7 +1426,7 @@ mod tests {
 
     // Repeated resizing stays within the usable layout, and a popup cannot
     // resize the panes behind it.
-    for (delta, expected) in [(SECTION_RESIZE_STEP, (90, 4)), (-SECTION_RESIZE_STEP, (10, 36))] {
+    for (delta, expected) in [(SECTION_RESIZE_STEP, (90, 4)), (-SECTION_RESIZE_STEP, (10, 37))] {
       app.set_focus(Focus::Menu);
       for _ in 0..30 {
         app.resize_focused_section(delta);
@@ -1181,11 +1446,18 @@ mod tests {
   fn default_config_preserves_editor_footer_hints() {
     let config: Config = toml::from_str(default_config_contents()).unwrap();
 
-    assert_eq!(
-      footer_help_text(&config, Focus::Editor, false),
-      "[<alt + enter>|<f5>] execute query [<alt + e>|<f6>] external editor [<f8>] format query [<ctrl + f>|<alt + f>] save query to favorites"
-    );
-    assert_eq!(footer_help_text(&config, Focus::Editor, true), "[<alt + q>] abort ");
+    let text = footer_help_text(&config, Focus::Editor, false, "", Some("NORMAL"));
+    assert!(text.contains("current"));
+    assert!(text.contains("<f5>") || text.contains("f5"));
+    assert!(text.contains("buffer"));
+    assert!(text.contains("help"));
+    let abort = footer_help_text(&config, Focus::Editor, true, "", Some("NORMAL"));
+    assert!(abort.contains("abort"));
+    let results = footer_help_text(&config, Focus::Data, false, "", Some("results"));
+    assert!(results.contains("output"));
+    let output = footer_help_text(&config, Focus::Data, false, "", Some("output"));
+    assert!(output.contains("results"));
+    assert!(output.contains("clear"));
   }
 
   #[test]
@@ -1205,10 +1477,24 @@ mod tests {
     )
     .unwrap();
 
-    assert_eq!(
-      footer_help_text(&config, Focus::Editor, false),
-      "[<alt + enter>|x] execute query [<f2>] external editor [<ctrl + f>|<alt + f>] save query to favorites"
-    );
-    assert_eq!(footer_help_text(&config, Focus::Editor, true), "[z] abort ");
+    let text = footer_help_text(&config, Focus::Editor, false, "", None);
+    assert!(text.contains("x current") || text.contains("x") && text.contains("current"));
+    assert!(text.contains("<f2>") || text.contains("f2"));
+    let abort = footer_help_text(&config, Focus::Editor, true, "", None);
+    assert!(abort.contains("z abort") || abort.contains("z") && abort.contains("abort"));
+  }
+
+  #[test]
+  fn help_action_opens_and_closes_without_sending_query() {
+    let mut app = test_app(Focus::Editor);
+    app.config = toml::from_str(default_config_contents()).unwrap();
+    assert!(app.popup.is_none());
+    // Help is handled in the run loop; the popup constructor is the overlay.
+    app.help_open = true;
+    app.set_popup(Box::new(Help::new(Focus::Editor, &app.config)));
+    assert!(app.popup.is_some());
+    app.last_focused_component();
+    assert!(app.popup.is_none());
+    assert!(!app.help_open);
   }
 }

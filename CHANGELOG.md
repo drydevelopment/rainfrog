@@ -8,6 +8,18 @@ Fork versions are `{upstream}-dry.N` (for example `0.4.7-dry.1`): fork cut `N` o
 
 ## [Unreleased]
 
+### Fixed
+
+- Visual-line (`V`) parks the cursor at column 0 of the current row so long SQL stays on the left of the query editor.
+
+### Added
+
+- Query editor soft-wraps long lines (`WordOrGlyph`).
+- `Alt+Enter` / `F5` run the statement under the caret; a chooser appears on blank lines.
+- `F9` / `Alt+Shift+Enter` run the whole query-editor buffer and stop on the first error.
+- Data pane Output log (`o` / `r`) with per-statement status, rows, and duration.
+- Compact footer plus `?` / `F1` help overlay.
+
 ## [0.4.7-dry.1] - 2026-12-18
 
 First drydevelopment cut, based on upstream 0.4.7. Test-bed for the fork release process.

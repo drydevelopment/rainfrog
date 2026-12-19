@@ -37,6 +37,8 @@ pub(crate) fn app_state_with_focus(focus: crate::focus::Focus) -> AppState {
     last_query_start: None,
     last_query_end: None,
     query_task_running: false,
+    connection_label: String::new(),
+    execution_log: Vec::new(),
   }
 }
 
@@ -87,6 +89,10 @@ pub trait Component {
   /// Give text input priority over configured shortcuts while a prompt is focused.
   fn captures_key(&self, _key: KeyEvent) -> bool {
     false
+  }
+  /// Short status snippet for the footer (vim mode, statement index, …).
+  fn footer_status(&self, _app_state: &AppState) -> Option<String> {
+    None
   }
   /// Handle incoming events and produce actions if necessary.
   ///
