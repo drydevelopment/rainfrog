@@ -8,6 +8,10 @@ Fork versions are `{upstream}-dry.N` (for example `0.4.7-dry.1`): fork cut `N` o
 
 ## [Unreleased]
 
+## [0.4.7-dry.2] - 2026-12-18
+
+Second drydevelopment cut, based on upstream 0.4.7. Query run model, TUI chrome, and wrap-safe keyword highlighting.
+
 ### Added
 
 - Empty query editor hint for `F5` / `F9` / `F8`.

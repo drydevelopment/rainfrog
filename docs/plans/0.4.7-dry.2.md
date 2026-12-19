@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| **Status** | Implemented in working tree (uncommitted; four PRs not yet split/pushed) |
+| **Status** | Implemented on `release/0.4.7-dry.2` (single PR; not yet tagged) |
 | **Author** | Doug Yoder (`drydevelopment`) |
 | **Date** | 2026-12-18 |
 | **Audience** | Maintainers of the `drydevelopment/rainfrog` fork |
