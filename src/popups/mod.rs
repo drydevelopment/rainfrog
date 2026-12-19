@@ -1,8 +1,20 @@
 use color_eyre::eyre::Result;
 use crossterm::event::KeyEvent;
+use ratatui::{
+  style::{Color, Style},
+  text::Text,
+};
 use sqlparser::ast::Statement;
 
 use crate::{app::AppState, database::Rows};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PopUpKind {
+  Confirm,
+  Danger,
+  List,
+  Help,
+}
 
 pub mod confirm_bypass;
 pub mod confirm_export;
@@ -58,7 +70,28 @@ pub trait PopUp {
   }
 
   fn get_title(&self) -> &'static str {
-    " Confirm Action "
+    " Confirm "
+  }
+
+  fn kind(&self) -> PopUpKind {
+    PopUpKind::Confirm
+  }
+
+  fn border_style(&self) -> Style {
+    match self.kind() {
+      PopUpKind::Confirm => Style::default().fg(Color::Yellow),
+      PopUpKind::Danger => Style::default().fg(Color::Red),
+      PopUpKind::List => Style::default().fg(Color::White),
+      PopUpKind::Help => Style::default().fg(Color::Gray),
+    }
+  }
+
+  fn get_cta(&self, app_state: &AppState) -> Text<'static> {
+    Text::from(self.get_cta_text(app_state))
+  }
+
+  fn scroll_offset(&self) -> u16 {
+    0
   }
 
   fn area_percent(&self) -> (u16, u16) {

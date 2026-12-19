@@ -16,7 +16,9 @@ use super::{
 };
 use crate::{
   action::Action,
-  app::{AppState, DataPaneView, ExecutionLogLine, LogStatus},
+  app::{
+    AppState, DataPaneView, ExecutionLogLine, LogStatus, format_duration, format_footer_key_hint,
+  },
   components::Component,
   config::Config,
   database::{Rows, header_to_vec, statement_type_string},
@@ -76,39 +78,43 @@ fn error_text(error: &eyre::Report) -> String {
   format!("{error:#}")
 }
 
-fn format_execution_log(lines: &[ExecutionLogLine]) -> String {
-  let mut out = String::new();
+fn format_execution_log(lines: &[ExecutionLogLine]) -> Text<'static> {
+  let mut out = Vec::new();
   for line in lines {
     match line {
       ExecutionLogLine::Separator(text) => {
-        if !out.is_empty() {
-          out.push('\n');
-        }
-        out.push_str(text);
+        out.push(Line::from(Span::styled(text.clone(), Style::default().fg(Color::DarkGray))));
       },
       ExecutionLogLine::Entry(entry) => {
-        if !out.is_empty() {
-          out.push('\n');
-        }
         let time = entry.timestamp.format("%H:%M:%S");
-        let status = match &entry.status {
+        out.push(Line::from(vec![
+          Span::styled(format!("[{time}] "), Style::new().dim()),
+          Span::raw(entry.sql_preview.clone()),
+        ]));
+        let duration = format_duration(entry.duration);
+        match &entry.status {
           LogStatus::Ok => {
             let rows = match entry.rows {
               Some(1) => "1 row".to_owned(),
               Some(n) => format!("{n} rows"),
               None => "ok".to_owned(),
             };
-            format!("{rows}   {}ms", entry.duration.num_milliseconds().max(0))
+            out.push(Line::from(Span::styled(
+              format!("           {rows}  {duration}"),
+              Style::default().fg(Color::Green),
+            )));
           },
           LogStatus::Error(message) => {
-            format!("ERROR: {message}   {}ms", entry.duration.num_milliseconds().max(0))
+            out.push(Line::from(Span::styled(
+              format!("           ERROR: {message}  {duration}"),
+              Style::default().fg(Color::Red),
+            )));
           },
-        };
-        out.push_str(&format!("[{time}] {}\n           {status}", entry.sql_preview));
+        }
       },
     }
   }
-  out
+  Text::from(out)
 }
 
 impl Data<'_> {
@@ -307,16 +313,20 @@ impl Data<'_> {
     value.to_owned()
   }
 
-  fn pane_title_line(&self, focus_hint: &str, extra: &str) -> Line<'static> {
+  fn pane_title_line(&self, focus_hint: &str, extra: &str, app_state: &AppState) -> Line<'static> {
     let results_style =
-      if self.view == DataPaneView::Results { Style::new().reversed() } else { Style::default() };
+      if self.view == DataPaneView::Results { Style::new().reversed() } else { Style::new().dim() };
     let output_style =
-      if self.view == DataPaneView::Output { Style::new().reversed() } else { Style::default() };
+      if self.view == DataPaneView::Output { Style::new().reversed() } else { Style::new().dim() };
+    let output_label = match app_state.script_progress {
+      Some((current, total)) => format!("Output {current}/{total}"),
+      None => "Output".to_owned(),
+    };
     let mut spans = vec![
       Span::raw(" 󰆼 "),
-      Span::styled("results", results_style),
+      Span::styled("Results", results_style),
       Span::raw(" | "),
-      Span::styled("output", output_style),
+      Span::styled(output_label, output_style),
       Span::raw(focus_hint.to_owned()),
     ];
     if !extra.is_empty() {
@@ -417,8 +427,8 @@ impl<'a> SettableDataTable<'a> for Data<'a> {
 impl Component for Data<'_> {
   fn footer_status(&self, _app_state: &AppState) -> Option<String> {
     Some(match self.view {
-      DataPaneView::Results => "results".to_owned(),
-      DataPaneView::Output => "output".to_owned(),
+      DataPaneView::Results => "Results".to_owned(),
+      DataPaneView::Output => "Output".to_owned(),
     })
   }
 
@@ -661,14 +671,14 @@ impl Component for Data<'_> {
       .config
       .keybindings
       .hint_for_action(app_state.focus, &Action::FocusData, "<alt+3>")
-      .map_or_else(String::new, |hint| format!(" {hint}"));
+      .map_or_else(String::new, |hint| format!(" {}", format_footer_key_hint(&hint)));
     if self.view == DataPaneView::Output {
       let block = Block::default()
         .borders(Borders::ALL)
         .border_style(if focused { Style::new().green() } else { Style::new().dim() })
-        .title(self.pane_title_line(&focus_hint, ""));
+        .title(self.pane_title_line(&focus_hint, "", app_state));
       let text = format_execution_log(&app_state.execution_log);
-      let line_count = text.lines().count() as u16;
+      let line_count = text.lines.len() as u16;
       let inner_height = block.inner(area).height;
       let max_offset = line_count.saturating_sub(inner_height);
       if self.output_offset == u16::MAX {
@@ -715,18 +725,21 @@ impl Component for Data<'_> {
         Some(SelectionMode::Copied) => format!(" ({} rows) - copied! ", rows.len()),
         _ => format!(" ({} rows)", rows.len()),
       };
-      block = block.title(self.pane_title_line(&focus_hint, &extra));
+      block = block.title(self.pane_title_line(&focus_hint, &extra, app_state));
     } else {
       let extra = match self.scrollable.get_selection_mode() {
         Some(SelectionMode::Copied) => " - copied! ",
         _ => "",
       };
-      block = block.title(self.pane_title_line(&focus_hint, extra));
+      block = block.title(self.pane_title_line(&focus_hint, extra, app_state));
     }
 
     match &self.data_state {
       DataState::NoResults => {
-        f.render_widget(Paragraph::new("no results").wrap(Wrap { trim: false }).block(block), area);
+        f.render_widget(
+          Paragraph::new("No results.").wrap(Wrap { trim: false }).block(block),
+          area,
+        );
       },
       DataState::StatementCompleted(statement) => {
         f.render_widget(
@@ -748,7 +761,13 @@ impl Component for Data<'_> {
         );
       },
       DataState::Blank => {
-        f.render_widget(Paragraph::new("").wrap(Wrap { trim: false }).block(block), area);
+        f.render_widget(
+          Paragraph::new("Run a statement to see rows.")
+            .style(Style::new().dim())
+            .wrap(Wrap { trim: false })
+            .block(block),
+          area,
+        );
       },
       DataState::Explain(text) => {
         let mut paragraph = Paragraph::new(text.clone()).block(block);
@@ -827,16 +846,18 @@ impl Component for Data<'_> {
         );
       },
       DataState::Loading => {
+        let copy = match app_state.script_progress {
+          Some((current, total)) => format!("Running {current}/{total}…"),
+          None => "Loading…".to_owned(),
+        };
         f.render_widget(
-          Paragraph::new(Text::from("loading...").fg(Color::Green))
-            .wrap(Wrap { trim: false })
-            .block(block),
+          Paragraph::new(Text::from(copy).fg(Color::Green)).wrap(Wrap { trim: false }).block(block),
           area,
         );
       },
       DataState::Cancelled => {
         f.render_widget(
-          Paragraph::new(Text::from("query cancelled.").fg(Color::Yellow))
+          Paragraph::new(Text::from("Query cancelled.").fg(Color::Yellow))
             .wrap(Wrap { trim: false })
             .block(block),
           area,
@@ -1100,5 +1121,75 @@ mod tests {
       .unwrap();
 
     assert_eq!(rx.try_recv(), Ok(Action::ToggleDataFullscreen));
+  }
+
+  #[test]
+  fn empty_results_use_sentence_case() {
+    let mut data = Data::new();
+    data
+      .set_data_state(Some(Ok(Rows { headers: vec![], rows: vec![], rows_affected: None })), None);
+    let state = app_state_with_focus(Focus::Data);
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(60, 8)).unwrap();
+    terminal.draw(|frame| data.draw(frame, frame.area(), &state).unwrap()).unwrap();
+    let rendered: String =
+      terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect();
+    assert!(rendered.contains("No results."));
+    assert!(rendered.contains("Results"));
+    assert!(rendered.contains("Output"));
+  }
+
+  #[test]
+  fn output_log_colors_error_and_ok_lines() {
+    let mut data = Data::new();
+    data.view = DataPaneView::Output;
+    let mut state = app_state_with_focus(Focus::Data);
+    state.execution_log = vec![
+      crate::app::ExecutionLogLine::Entry(crate::app::ExecutionLogEntry {
+        timestamp: chrono::Local::now(),
+        sql_preview: "select 1".into(),
+        status: LogStatus::Ok,
+        rows: Some(1),
+        duration: chrono::Duration::milliseconds(12),
+      }),
+      crate::app::ExecutionLogLine::Entry(crate::app::ExecutionLogEntry {
+        timestamp: chrono::Local::now(),
+        sql_preview: "drop t".into(),
+        status: LogStatus::Error("boom".into()),
+        rows: None,
+        duration: chrono::Duration::milliseconds(3),
+      }),
+    ];
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 10)).unwrap();
+    terminal.draw(|frame| data.draw(frame, frame.area(), &state).unwrap()).unwrap();
+    let buf = terminal.backend().buffer();
+    let mut saw_green = false;
+    let mut saw_red = false;
+    for cell in buf.content.iter() {
+      if cell.fg == Color::Green {
+        saw_green = true;
+      }
+      if cell.fg == Color::Red {
+        saw_red = true;
+      }
+    }
+    let rendered: String = buf.content.iter().map(|cell| cell.symbol()).collect();
+    assert!(rendered.contains("1 row"), "ok line missing: {rendered}");
+    assert!(rendered.contains("ERROR"), "error line missing: {rendered}");
+    assert!(saw_green, "ok status should use green");
+    assert!(saw_red, "error status should use red");
+  }
+
+  #[test]
+  fn script_progress_appears_in_the_output_title() {
+    let mut data = Data::new();
+    data.view = DataPaneView::Output;
+    data.data_state = DataState::Loading;
+    let mut state = app_state_with_focus(Focus::Data);
+    state.script_progress = Some((2, 5));
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(60, 8)).unwrap();
+    terminal.draw(|frame| data.draw(frame, frame.area(), &state).unwrap()).unwrap();
+    let rendered: String =
+      terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect();
+    assert!(rendered.contains("2/5"), "script progress missing: {rendered}");
   }
 }

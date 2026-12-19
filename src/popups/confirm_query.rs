@@ -1,7 +1,7 @@
 use crossterm::event::KeyCode;
 use sqlparser::ast::Statement;
 
-use super::{PopUp, PopUpPayload};
+use super::{PopUp, PopUpKind, PopUpPayload};
 use crate::database::statement_type_string;
 
 #[derive(Debug)]
@@ -48,5 +48,9 @@ impl PopUp for ConfirmQuery {
 
   fn get_actions_text(&self, app_state: &crate::app::AppState) -> String {
     "[Y]es to confirm | [N]o to cancel".to_string()
+  }
+
+  fn kind(&self) -> PopUpKind {
+    PopUpKind::Danger
   }
 }

@@ -114,7 +114,6 @@ pub struct Editor<'a> {
   textarea: TextArea<'a>,
   vim_state: Vim,
   cursor_style: Style,
-  last_query_duration: Option<chrono::Duration>,
   completion: CompletionMenuState,
   completion_viewport: ViewportState,
   completion_command_tx: UnboundedSender<CompletionCommand>,
@@ -157,7 +156,6 @@ impl Editor<'_> {
       textarea,
       vim_state: Vim::new(Mode::Normal),
       cursor_style: Mode::Normal.cursor_style(),
-      last_query_duration: None,
       completion: CompletionMenuState::default(),
       completion_viewport: ViewportState::default(),
       completion_command_tx: client.command_tx,
@@ -568,19 +566,29 @@ impl Editor<'_> {
   }
 }
 
+const STATEMENT_BG: Color = Color::DarkGray;
+
+fn gutter_line_number(gutter: &str) -> Option<usize> {
+  let digits: String = gutter.chars().filter(|c| c.is_ascii_digit()).collect();
+  digits.parse().ok()
+}
+
 fn highlight_statement_rows(
   buf: &mut Buffer,
   inner: Rect,
   first_row: usize,
   last_row: usize,
   gutter_width: u16,
+  focused: bool,
 ) {
-  let bg = Color::Rgb(32, 40, 52);
+  let bg = STATEMENT_BG;
+  let number_fg = if focused { Color::Yellow } else { Color::Gray };
+  let bar_fg = if focused { Color::Green } else { Color::Gray };
   let mut painting = false;
   for y in inner.y..inner.bottom() {
     let gutter: String =
       (inner.x..inner.x.saturating_add(gutter_width)).map(|x| buf[(x, y)].symbol()).collect();
-    if let Ok(number) = gutter.trim().parse::<usize>() {
+    if let Some(number) = gutter_line_number(&gutter) {
       let row = number.saturating_sub(1);
       painting = row >= first_row && row <= last_row;
     }
@@ -592,6 +600,162 @@ fn highlight_statement_rows(
         buf[(x, y)].set_bg(bg);
       }
     }
+    let bar_x = inner.x.saturating_add(gutter_width.saturating_sub(1));
+    if bar_x < inner.right() {
+      buf[(bar_x, y)].set_char('▏').set_fg(bar_fg);
+    }
+    for x in inner.x..inner.x.saturating_add(gutter_width.saturating_sub(1)) {
+      if buf[(x, y)].symbol().chars().any(|c| c.is_ascii_digit()) {
+        buf[(x, y)].set_fg(number_fg);
+      } else {
+        buf[(x, y)].set_fg(Color::DarkGray);
+      }
+    }
+  }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SqlStyle {
+  Comment,
+  String,
+  Number,
+  Other,
+}
+
+fn classify_sql_line(line: &str, in_block_comment: &mut bool) -> Vec<SqlStyle> {
+  let chars: Vec<char> = line.chars().collect();
+  let mut out = vec![SqlStyle::Other; chars.len()];
+  let mut i = 0;
+  let mut in_single = false;
+  let mut in_double = false;
+  while i < chars.len() {
+    if *in_block_comment {
+      out[i] = SqlStyle::Comment;
+      if chars[i] == '*' && i + 1 < chars.len() && chars[i + 1] == '/' {
+        out[i + 1] = SqlStyle::Comment;
+        *in_block_comment = false;
+        i += 2;
+        continue;
+      }
+      i += 1;
+      continue;
+    }
+    if in_single {
+      out[i] = SqlStyle::String;
+      if chars[i] == '\'' {
+        if i + 1 < chars.len() && chars[i + 1] == '\'' {
+          out[i + 1] = SqlStyle::String;
+          i += 2;
+          continue;
+        }
+        in_single = false;
+      }
+      i += 1;
+      continue;
+    }
+    if in_double {
+      out[i] = SqlStyle::String;
+      if chars[i] == '"' {
+        in_double = false;
+      }
+      i += 1;
+      continue;
+    }
+    if chars[i] == '-' && i + 1 < chars.len() && chars[i + 1] == '-' {
+      for cell in out.iter_mut().skip(i) {
+        *cell = SqlStyle::Comment;
+      }
+      break;
+    }
+    if chars[i] == '/' && i + 1 < chars.len() && chars[i + 1] == '*' {
+      *in_block_comment = true;
+      out[i] = SqlStyle::Comment;
+      out[i + 1] = SqlStyle::Comment;
+      i += 2;
+      continue;
+    }
+    if chars[i] == '\'' {
+      in_single = true;
+      out[i] = SqlStyle::String;
+      i += 1;
+      continue;
+    }
+    if chars[i] == '"' {
+      in_double = true;
+      out[i] = SqlStyle::String;
+      i += 1;
+      continue;
+    }
+    if chars[i].is_ascii_digit() {
+      while i < chars.len() && (chars[i].is_ascii_digit() || chars[i] == '.') {
+        out[i] = SqlStyle::Number;
+        i += 1;
+      }
+      continue;
+    }
+    i += 1;
+  }
+  out
+}
+
+fn highlight_sql_syntax(buf: &mut Buffer, inner: Rect, lines: &[String], gutter_width: u16) {
+  let mut in_block_comment = false;
+  let styles: Vec<Vec<SqlStyle>> =
+    lines.iter().map(|line| classify_sql_line(line, &mut in_block_comment)).collect();
+  let mut painting_row: Option<usize> = None;
+  let mut char_index = 0usize;
+  for y in inner.y..inner.bottom() {
+    let gutter: String =
+      (inner.x..inner.x.saturating_add(gutter_width)).map(|x| buf[(x, y)].symbol()).collect();
+    if let Some(number) = gutter_line_number(&gutter) {
+      painting_row = Some(number.saturating_sub(1));
+      char_index = 0;
+    }
+    let Some(row) = painting_row else {
+      continue;
+    };
+    let Some(row_styles) = styles.get(row) else {
+      continue;
+    };
+    for x in inner.x.saturating_add(gutter_width)..inner.right() {
+      let symbol = buf[(x, y)].symbol().to_owned();
+      if symbol.is_empty() || symbol == " " && char_index >= row_styles.len() {
+        continue;
+      }
+      let width = symbol.chars().count().max(1);
+      if let Some(style) = row_styles.get(char_index) {
+        match style {
+          SqlStyle::Comment => {
+            buf[(x, y)].set_fg(Color::DarkGray);
+          },
+          SqlStyle::String => {
+            buf[(x, y)].set_fg(Color::Cyan);
+          },
+          SqlStyle::Number => {
+            buf[(x, y)].set_fg(Color::LightYellow);
+          },
+          SqlStyle::Other => {},
+        }
+      }
+      char_index = char_index.saturating_add(width);
+    }
+  }
+}
+
+fn editor_is_empty(textarea: &TextArea<'_>) -> bool {
+  textarea.lines().iter().all(|line| line.is_empty())
+}
+
+fn paint_empty_editor_hint(buf: &mut Buffer, inner: Rect, gutter_width: u16) {
+  let hint = "F5 Run current · F9 Run buffer · F8 Format";
+  let y = inner.y;
+  let start_x = inner.x.saturating_add(gutter_width);
+  for (index, ch) in hint.chars().enumerate() {
+    let x = start_x.saturating_add(index as u16);
+    if x >= inner.right() {
+      break;
+    }
+    buf[(x, y)].set_char(ch).set_fg(Color::DarkGray);
   }
 }
 
@@ -821,32 +985,11 @@ impl Component for Editor<'_> {
     self.drain_completion_responses();
     let focused = app_state.focus == Focus::Editor;
 
-    if let Some(query_start) = app_state.last_query_start {
-      self.last_query_duration = match app_state.last_query_end {
-        Some(end) => Some(end.signed_duration_since(query_start)),
-        None => Some(chrono::Utc::now().signed_duration_since(query_start)),
-      };
-    }
-
-    let duration_string = self.last_query_duration.map_or("".to_string(), |d| {
-      let seconds: f64 = (d.num_milliseconds()
-        % std::cmp::max(1, d.num_minutes()).saturating_mul(60).saturating_mul(1000))
-        as f64
-        / 1000_f64;
-      format!(
-        " {}{}:{}{:.3}s ",
-        if d.num_minutes() < 10 { "0" } else { "" },
-        d.num_minutes(),
-        if seconds < 10.0 { "0" } else { "" },
-        seconds
-      )
+    let block = self.vim_state.mode.block().border_style(if focused {
+      Style::new().green()
+    } else {
+      Style::new().dim()
     });
-    let block = self
-      .vim_state
-      .mode
-      .block()
-      .border_style(if focused { Style::new().green() } else { Style::new().dim() })
-      .title(Line::from(duration_string).right_aligned());
     let inner = block.inner(area);
 
     self.textarea.set_cursor_style(self.cursor_style);
@@ -861,11 +1004,15 @@ impl Component for Editor<'_> {
     self.textarea.set_tab_length(2);
     self.textarea.set_search_style(Style::default().fg(Color::Magenta).bold());
     f.render_widget(&self.textarea, area);
+    let gutter_width = self.textarea.lines().len().max(1).ilog10() as u16 + 3;
     if self.vim_state.mode == Mode::VisualLine {
       extend_visual_line_highlight(f.buffer_mut(), inner, self.textarea.selection_style());
     } else if let Some((first, last)) = self.current_statement_rows(app_state.driver) {
-      let gutter_width = self.textarea.lines().len().max(1).ilog10() as u16 + 3;
-      highlight_statement_rows(f.buffer_mut(), inner, first, last, gutter_width);
+      highlight_statement_rows(f.buffer_mut(), inner, first, last, gutter_width, focused);
+    }
+    highlight_sql_syntax(f.buffer_mut(), inner, self.textarea.lines(), gutter_width);
+    if editor_is_empty(&self.textarea) {
+      paint_empty_editor_hint(f.buffer_mut(), inner, gutter_width);
     }
     if focused && self.vim_state.mode == Mode::Insert && self.completion.is_visible() {
       let screen_cursor = self.textarea.screen_cursor();
@@ -1399,7 +1546,7 @@ mod tests {
     terminal.draw(|frame| editor.draw(frame, frame.area(), &state).unwrap()).unwrap();
 
     let buf = terminal.backend().buffer();
-    let highlight = Color::Rgb(32, 40, 52);
+    let highlight = STATEMENT_BG;
     let mut found = false;
     for y in 0..buf.area.height {
       let row: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
@@ -1410,6 +1557,55 @@ mod tests {
       break;
     }
     assert!(found, "current statement rows should have a dim background");
+    assert_ne!(highlight, Color::Rgb(32, 40, 52));
+    let rendered: String = (0..buf.area.height)
+      .flat_map(|y| (0..buf.area.width).map(move |x| buf[(x, y)].symbol().to_owned()))
+      .collect();
+    assert!(!rendered.contains("00:"), "editor title should not show stopwatch duration");
+  }
+
+  #[test]
+  fn empty_editor_shows_run_hint() {
+    let mut editor = Editor::new();
+    let state = app_state_with_focus(Focus::Editor);
+    let mut terminal = Terminal::new(TestBackend::new(50, 6)).unwrap();
+    terminal.draw(|frame| editor.draw(frame, frame.area(), &state).unwrap()).unwrap();
+    let rendered: String =
+      terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect();
+    assert!(rendered.contains("F5"), "empty editor should hint F5: {rendered}");
+    editor.textarea.insert_str("select 1");
+    terminal.draw(|frame| editor.draw(frame, frame.area(), &state).unwrap()).unwrap();
+    let rendered: String =
+      terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect();
+    assert!(!rendered.contains("Run current"), "hint should disappear after typing");
+  }
+
+  #[test]
+  fn comments_are_dimmer_than_keywords() {
+    let mut editor = Editor::new();
+    editor.textarea.insert_str("-- comment\nselect 1;");
+    editor.vim_state = Vim::new(Mode::Normal);
+    let state = app_state_with_focus(Focus::Editor);
+    let mut terminal = Terminal::new(TestBackend::new(40, 8)).unwrap();
+    terminal.draw(|frame| editor.draw(frame, frame.area(), &state).unwrap()).unwrap();
+    let buf = terminal.backend().buffer();
+    let mut comment_fg = None;
+    let mut keyword_fg = None;
+    for y in 0..buf.area.height {
+      let row: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
+      if row.contains("comment") {
+        comment_fg =
+          (0..buf.area.width).find_map(|x| (buf[(x, y)].symbol() == "-").then_some(buf[(x, y)].fg));
+      }
+      if row.to_ascii_lowercase().contains("select") {
+        keyword_fg = (0..buf.area.width)
+          .find_map(|x| (buf[(x, y)].fg == Color::Magenta).then_some(buf[(x, y)].fg));
+      }
+    }
+    let comment_fg = comment_fg.expect("comment dashes should render");
+    let keyword_fg = keyword_fg.expect("select keyword should stay magenta");
+    assert_ne!(comment_fg, keyword_fg);
+    assert_eq!(comment_fg, Color::DarkGray);
   }
 
   #[test]

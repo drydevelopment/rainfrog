@@ -6,8 +6,8 @@ use ratatui::{
   Frame,
   layout::{Constraint, Direction, Layout, Position},
   prelude::Rect,
-  style::{Color, Style},
-  text::Line,
+  style::{Color, Modifier, Style},
+  text::{Line, Span},
   widgets::{Block, Borders, Clear, Padding, Paragraph, Tabs, Wrap},
 };
 use sqlparser::ast::Statement;
@@ -94,6 +94,8 @@ pub struct AppState {
   pub query_task_running: bool,
   pub connection_label: String,
   pub execution_log: Vec<ExecutionLogLine>,
+  /// 1-based current statement and total while a buffer script is running.
+  pub script_progress: Option<(usize, usize)>,
 }
 
 pub struct Components<'a> {
@@ -125,14 +127,57 @@ pub struct App {
   help_open: bool,
 }
 
-fn format_footer_key_hint(hint: &str) -> String {
-  let Some(inner) = hint.strip_prefix('<').and_then(|hint| hint.strip_suffix('>')) else {
-    return hint.to_owned();
-  };
-  if inner.chars().count() == 1 {
-    inner.to_owned()
+pub(crate) fn format_footer_key_hint(hint: &str) -> String {
+  let inner = hint.strip_prefix('<').and_then(|hint| hint.strip_suffix('>')).unwrap_or(hint);
+  inner.split('+').map(|part| display_key_token(part.trim())).collect::<Vec<_>>().join(" + ")
+}
+
+fn display_key_token(token: &str) -> String {
+  match token.to_ascii_lowercase().as_str() {
+    "pageup" => "PGUP".to_owned(),
+    "pagedown" => "PGDN".to_owned(),
+    "backtab" => "SHIFT + TAB".to_owned(),
+    other if other.chars().count() == 1 => {
+      let c = other.chars().next().unwrap();
+      if c.is_ascii_alphabetic() { c.to_ascii_uppercase().to_string() } else { other.to_owned() }
+    },
+    other => other.to_ascii_uppercase(),
+  }
+}
+
+fn finished_query_duration(state: &AppState) -> Option<chrono::Duration> {
+  match (state.last_query_start, state.last_query_end) {
+    (Some(start), Some(end)) => Some(end.signed_duration_since(start)),
+    _ => None,
+  }
+}
+
+pub(crate) fn format_duration(duration: chrono::Duration) -> String {
+  let ms = duration.num_milliseconds().max(0);
+  if ms < 1_000 {
+    format!("{ms}ms")
+  } else if ms < 60_000 {
+    let secs = ms as f64 / 1_000.0;
+    if (secs - secs.round()).abs() < f64::EPSILON {
+      format!("{}s", secs.round() as i64)
+    } else {
+      format!("{secs:.1}s")
+    }
   } else {
-    format!("<{}>", inner.replace('+', " + "))
+    let minutes = ms / 60_000;
+    let secs = (ms % 60_000) / 1_000;
+    format!("{minutes}m {secs:02}s")
+  }
+}
+
+struct FooterAction {
+  keys: String,
+  label: String,
+}
+
+impl FooterAction {
+  fn text(&self) -> String {
+    format!("{} {}", self.keys, self.label)
   }
 }
 
@@ -144,23 +189,50 @@ fn footer_action_hints(keybindings: &KeyBindings, focus: Focus, action: &Action)
     .collect()
 }
 
-fn footer_hint(config: &Config, focus: Focus, action: &Action, label: &str) -> Option<String> {
+fn footer_action(
+  config: &Config,
+  focus: Focus,
+  action: &Action,
+  label: &str,
+) -> Option<FooterAction> {
   let hints = footer_action_hints(&config.keybindings, focus, action);
-  if hints.is_empty() { None } else { Some(format!("{} {label}", hints.join("|"))) }
+  if hints.is_empty() {
+    None
+  } else {
+    Some(FooterAction { keys: hints.join("|"), label: label.to_owned() })
+  }
 }
 
-fn compose_footer(left: &str, actions: &[String]) -> String {
-  let right = actions.join("  ");
+fn compose_footer(left: &str, actions: &[FooterAction]) -> String {
+  let right = actions.iter().map(FooterAction::text).collect::<Vec<_>>().join("  ");
   if left.is_empty() { right } else { format!("{left} │ {right}") }
 }
 
-fn fit_footer(left: &str, mut actions: Vec<String>, width: usize) -> String {
+fn compose_left(connection_label: &str, status: Option<&str>, duration: Option<&str>) -> String {
+  let mut parts = Vec::new();
+  if !connection_label.is_empty() {
+    parts.push(connection_label.to_owned());
+  }
+  if let Some(status) = status.filter(|status| !status.is_empty()) {
+    parts.push(status.to_owned());
+  }
+  if let Some(duration) = duration.filter(|duration| !duration.is_empty()) {
+    parts.push(duration.to_owned());
+  }
+  parts.join("  ")
+}
+
+fn fit_footer(
+  left: &str,
+  mut actions: Vec<FooterAction>,
+  width: usize,
+) -> (bool, Vec<FooterAction>, String) {
   if width == 0 {
-    return String::new();
+    return (false, Vec::new(), String::new());
   }
   let mut text = compose_footer(left, &actions);
   if text.chars().count() <= width {
-    return text;
+    return (true, actions, text);
   }
   while actions.len() > 1 {
     let help = actions.pop().unwrap();
@@ -168,18 +240,18 @@ fn fit_footer(left: &str, mut actions: Vec<String>, width: usize) -> String {
     actions.push(help);
     text = compose_footer(left, &actions);
     if text.chars().count() <= width {
-      return text;
+      return (true, actions, text);
     }
   }
   if !left.is_empty() {
     text = compose_footer("", &actions);
     if text.chars().count() <= width {
-      return text;
+      return (false, actions, text);
     }
   }
   let mut truncated: String = text.chars().take(width.saturating_sub(1)).collect();
   truncated.push('…');
-  truncated
+  (false, actions, truncated)
 }
 
 fn footer_help_parts(
@@ -188,70 +260,127 @@ fn footer_help_parts(
   query_task_running: bool,
   connection_label: &str,
   status: Option<&str>,
-) -> (String, Vec<String>) {
-  let mut left = Vec::new();
-  if !connection_label.is_empty() {
-    left.push(connection_label.to_owned());
-  }
-  if let Some(status) = status.filter(|status| !status.is_empty()) {
-    left.push(status.to_owned());
-  }
-  if query_task_running && focus != Focus::PopUp {
-    left.push("abort".to_owned());
-  }
+) -> (String, Vec<FooterAction>) {
+  let left = compose_left(connection_label, status, None);
 
-  let mut actions: Vec<String> = Vec::new();
+  let mut actions: Vec<FooterAction> = Vec::new();
   if query_task_running && focus != Focus::PopUp {
-    if let Some(hint) = footer_hint(config, focus, &Action::AbortQuery, "abort") {
+    if let Some(hint) = footer_action(config, focus, &Action::AbortQuery, "Abort") {
       actions.push(hint);
     }
   } else {
     match focus {
       Focus::Editor => {
-        let mut execute_hints = vec!["<alt + enter>".to_owned()];
+        let mut execute_hints = vec!["ALT + ENTER".to_owned()];
         for hint in footer_action_hints(&config.keybindings, focus, &Action::SubmitEditorQuery) {
           if !execute_hints.contains(&hint) {
             execute_hints.push(hint);
           }
         }
-        actions.push(format!("{} current", execute_hints.join("|")));
-        if let Some(hint) = footer_hint(config, focus, &Action::SubmitEditorBuffer, "buffer") {
+        actions.push(FooterAction { keys: execute_hints.join("|"), label: "Current".to_owned() });
+        if let Some(hint) = footer_action(config, focus, &Action::SubmitEditorBuffer, "Buffer") {
           actions.push(hint);
         }
-        if let Some(hint) = footer_hint(config, focus, &Action::FormatQuery, "format") {
+        if let Some(hint) = footer_action(config, focus, &Action::FormatQuery, "Format") {
           actions.push(hint);
         }
-        if let Some(hint) = footer_hint(config, focus, &Action::RequestExternalEditor, "external") {
+        if let Some(hint) = footer_action(config, focus, &Action::RequestExternalEditor, "External")
+        {
           actions.push(hint);
         }
       },
-      Focus::Menu => actions.push("enter preview  / search  R reload".to_owned()),
+      Focus::Menu => actions.push(FooterAction {
+        keys: "ENTER".to_owned(),
+        label: "Preview  / Search  R Reload".to_owned(),
+      }),
       Focus::Data => {
-        if status == Some("output") {
-          if let Some(hint) = footer_hint(config, focus, &Action::ShowDataResults, "results") {
+        if status == Some("Output") {
+          if let Some(hint) = footer_action(config, focus, &Action::ShowDataResults, "Results") {
             actions.push(hint);
           }
-          if let Some(hint) = footer_hint(config, focus, &Action::ClearExecutionLog, "clear") {
+          if let Some(hint) = footer_action(config, focus, &Action::ClearExecutionLog, "Clear") {
             actions.push(hint);
           }
         } else {
-          if let Some(hint) = footer_hint(config, focus, &Action::ShowDataOutput, "output") {
+          if let Some(hint) = footer_action(config, focus, &Action::ShowDataOutput, "Output") {
             actions.push(hint);
           }
-          actions.push("y copy  F full  P export".to_owned());
+          actions.push(FooterAction {
+            keys: "Y".to_owned(),
+            label: "Copy  F Full  P Export".to_owned(),
+          });
         }
       },
-      Focus::History | Focus::Favorites => actions.push("I edit  y copy  D delete".to_owned()),
-      Focus::PopUp => actions.push("esc cancel".to_owned()),
+      Focus::History | Focus::Favorites => actions
+        .push(FooterAction { keys: "I".to_owned(), label: "Edit  Y Copy  D Delete".to_owned() }),
+      Focus::PopUp => {
+        actions.push(FooterAction { keys: "ESC".to_owned(), label: "Cancel".to_owned() })
+      },
     }
   }
-  if let Some(hint) = footer_hint(config, focus, &Action::Help, "help") {
+  if let Some(hint) = footer_action(config, focus, &Action::Help, "Help") {
     actions.push(hint);
   } else {
-    actions.push("? help".to_owned());
+    actions.push(FooterAction { keys: "?".to_owned(), label: "Help".to_owned() });
   }
 
-  (left.join("  "), actions)
+  (left, actions)
+}
+
+fn footer_left_spans(
+  connection_label: &str,
+  status: Option<&str>,
+  duration: Option<&str>,
+  focus: Focus,
+) -> Vec<Span<'static>> {
+  let mut spans = Vec::new();
+  let mut first = true;
+  let push = |spans: &mut Vec<Span<'static>>, span: Span<'static>, first: &mut bool| {
+    if !*first {
+      spans.push(Span::raw("  "));
+    }
+    *first = false;
+    spans.push(span);
+  };
+  if !connection_label.is_empty() {
+    push(&mut spans, Span::styled(connection_label.to_owned(), Style::new().dim()), &mut first);
+  }
+  if let Some(status) = status.filter(|status| !status.is_empty()) {
+    if focus == Focus::Editor {
+      let mut parts = status.splitn(2, "  ");
+      let mode = parts.next().unwrap_or(status);
+      push(
+        &mut spans,
+        Span::styled(
+          mode.to_owned(),
+          Style::new().fg(Color::Green).add_modifier(Modifier::REVERSED),
+        ),
+        &mut first,
+      );
+      if let Some(rest) = parts.next() {
+        spans.push(Span::raw("  "));
+        spans.push(Span::raw(rest.to_owned()));
+      }
+    } else {
+      push(&mut spans, Span::styled(status.to_owned(), Style::new().dim()), &mut first);
+    }
+  }
+  if let Some(duration) = duration.filter(|duration| !duration.is_empty()) {
+    push(&mut spans, Span::styled(duration.to_owned(), Style::new().dim()), &mut first);
+  }
+  spans
+}
+
+fn footer_action_spans(actions: &[FooterAction]) -> Vec<Span<'static>> {
+  let mut spans = Vec::new();
+  for (index, action) in actions.iter().enumerate() {
+    if index > 0 {
+      spans.push(Span::raw("  "));
+    }
+    spans.push(Span::styled(action.keys.clone(), Style::new().fg(Color::Green)));
+    spans.push(Span::styled(format!(" {}", action.label), Style::new().dim()));
+  }
+  spans
 }
 
 #[cfg(test)]
@@ -301,6 +430,7 @@ impl App {
         query_task_running: false,
         connection_label: String::new(),
         execution_log: Vec::new(),
+        script_progress: None,
       },
       last_focused_tab: Focus::Editor,
       last_focused_component: focus,
@@ -535,10 +665,12 @@ impl App {
           self.set_data_state(Some(results.results), statement_type);
           self.state.last_query_end = Some(chrono::Utc::now());
           self.state.query_task_running = false;
+          self.state.script_progress = None;
           let _ = action_tx.send(Action::ShowDataResults);
         },
         DbTaskResult::ScriptProgress(progress) => {
           self.append_log_entry(&progress.sql, &progress.result.results);
+          self.state.script_progress = Some((progress.index + 1, progress.total));
           if progress.done {
             let last = progress.index + 1;
             let marker = if progress.result.results.is_err() {
@@ -553,6 +685,7 @@ impl App {
             self.set_data_state(Some(progress.result.results), statement_type);
             self.state.last_query_end = Some(chrono::Utc::now());
             self.state.query_task_running = false;
+            self.state.script_progress = None;
             if has_rows {
               let _ = action_tx.send(Action::ShowDataResults);
             }
@@ -878,6 +1011,7 @@ impl App {
                 )));
                 self.set_data_loading();
                 let _ = action_tx.send(Action::ShowDataOutput);
+                self.state.script_progress = Some((1, execs.len()));
                 database.start_script(execs).await?;
                 self.completion.queue_columns_for_text(statements.join("\n"));
                 self.state.last_query_start = Some(chrono::Utc::now());
@@ -913,6 +1047,7 @@ impl App {
                 self.completion.queue_columns_for_text(query_string);
                 self.state.last_query_start = Some(chrono::Utc::now());
                 self.state.last_query_end = None;
+                self.state.script_progress = None;
                 self.statement_started_at = Some(chrono::Utc::now());
               },
               Ok((ExecutionType::Confirm, Some(statement_type))) => {
@@ -924,6 +1059,7 @@ impl App {
                 self.completion.queue_columns_for_text(query_string);
                 self.state.last_query_start = Some(chrono::Utc::now());
                 self.state.last_query_end = None;
+                self.state.script_progress = None;
                 self.statement_started_at = Some(chrono::Utc::now());
               },
               Err(e) => self.set_data_state(Some(Err(e)), None),
@@ -937,6 +1073,7 @@ impl App {
             Ok(true) => {
               self.set_data_cancelled();
               self.state.last_query_end = Some(chrono::Utc::now());
+              self.state.script_progress = None;
             },
             Ok(false) => {},
             Err(e) => {
@@ -1132,12 +1269,12 @@ impl App {
         .config
         .keybindings
         .hint_for_action(self.state.focus, action, preferred_hint)
-        .map_or_else(String::new, |hint| format!(" {hint}"))
+        .map_or_else(String::new, |hint| format!(" {}", format_footer_key_hint(&hint)))
     };
     let tabs = Tabs::new(vec![
-      format!(" 󰤏 query{}", focus_hint(&Action::FocusEditor, "<alt+2>")),
-      format!("   history{}", focus_hint(&Action::FocusHistory, "<alt+4>")),
-      format!("   favorites{}", focus_hint(&Action::FocusFavorites, "<alt+5>")),
+      format!(" 󰤏 Query{}", focus_hint(&Action::FocusEditor, "<alt+2>")),
+      format!("   History{}", focus_hint(&Action::FocusHistory, "<alt+4>")),
+      format!("   Favorites{}", focus_hint(&Action::FocusFavorites, "<alt+5>")),
     ])
     .highlight_style(Style::new().fg(self.state.focus.tab_color()).reversed())
     .select(self.last_focused_tab.tab_index())
@@ -1173,7 +1310,6 @@ impl App {
   }
 
   fn render_hints(&self, frame: &mut Frame, area: Rect) {
-    let block = Block::default().style(Style::default().fg(Color::Blue));
     let status = match self.state.focus {
       Focus::Editor => self.components.editor.footer_status(&self.state),
       Focus::Menu => self.components.menu.footer_status(&self.state),
@@ -1182,16 +1318,34 @@ impl App {
       Focus::Favorites => self.components.favorites.footer_status(&self.state),
       Focus::PopUp => None,
     };
-    let (left, actions) = footer_help_parts(
+    let duration = finished_query_duration(&self.state).map(format_duration);
+    let left = compose_left(&self.state.connection_label, status.as_deref(), duration.as_deref());
+    let (_, actions) = footer_help_parts(
       &self.config,
       self.state.focus,
       self.state.query_task_running,
       &self.state.connection_label,
       status.as_deref(),
     );
-    let help_text = fit_footer(&left, actions, area.width as usize);
-    let paragraph = Paragraph::new(Line::from(help_text)).block(block);
-    frame.render_widget(paragraph, area);
+    let (show_left, actions, fallback) = fit_footer(&left, actions, area.width as usize);
+    let mut spans = Vec::new();
+    if show_left {
+      spans.extend(footer_left_spans(
+        &self.state.connection_label,
+        status.as_deref(),
+        duration.as_deref(),
+        self.state.focus,
+      ));
+      if !spans.is_empty() && !actions.is_empty() {
+        spans.push(Span::raw(" │ "));
+      }
+    }
+    if fallback.ends_with('…') && actions.len() <= 1 && !show_left {
+      spans = vec![Span::raw(fallback)];
+    } else {
+      spans.extend(footer_action_spans(&actions));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
   }
 
   fn render_popup(&self, frame: &mut Frame, popup: &dyn PopUp) {
@@ -1199,7 +1353,7 @@ impl App {
     let area = center(frame.area(), Constraint::Percentage(width), Constraint::Percentage(height));
     let block = Block::default()
       .borders(Borders::ALL)
-      .border_style(Style::default().fg(Color::Yellow))
+      .border_style(popup.border_style())
       .title(Line::from(popup.get_title()).centered())
       .padding(Padding::uniform(1));
     let cta_percent = popup.cta_percent();
@@ -1208,7 +1362,9 @@ impl App {
       .direction(Direction::Vertical)
       .split(block.inner(area));
 
-    let popup_cta = Paragraph::new(popup.get_cta_text(&self.state)).wrap(Wrap { trim: false });
+    let popup_cta = Paragraph::new(popup.get_cta(&self.state))
+      .wrap(Wrap { trim: false })
+      .scroll((popup.scroll_offset(), 0));
     let popup_actions = Paragraph::new(Line::from(popup.get_actions_text(&self.state)).centered());
     frame.render_widget(Clear, area);
     frame.render_widget(block, area);
@@ -1447,17 +1603,39 @@ mod tests {
     let config: Config = toml::from_str(default_config_contents()).unwrap();
 
     let text = footer_help_text(&config, Focus::Editor, false, "", Some("NORMAL"));
-    assert!(text.contains("current"));
-    assert!(text.contains("<f5>") || text.contains("f5"));
-    assert!(text.contains("buffer"));
-    assert!(text.contains("help"));
+    assert!(text.contains("Current"));
+    assert!(text.contains("F5"));
+    assert!(!text.contains("f5"));
+    assert!(text.contains("ALT + ENTER"));
+    assert!(!text.contains("alt + enter"));
+    assert!(text.contains("Buffer"));
+    assert!(text.contains("Help"));
     let abort = footer_help_text(&config, Focus::Editor, true, "", Some("NORMAL"));
-    assert!(abort.contains("abort"));
-    let results = footer_help_text(&config, Focus::Data, false, "", Some("results"));
-    assert!(results.contains("output"));
-    let output = footer_help_text(&config, Focus::Data, false, "", Some("output"));
-    assert!(output.contains("results"));
-    assert!(output.contains("clear"));
+    assert!(abort.contains("Abort"));
+    assert!(!abort.contains("Abort") || abort.matches("Abort").count() == 1);
+    let results = footer_help_text(&config, Focus::Data, false, "", Some("Results"));
+    assert!(results.contains("Output"));
+    let output = footer_help_text(&config, Focus::Data, false, "", Some("Output"));
+    assert!(output.contains("Results"));
+    assert!(output.contains("Clear"));
+  }
+
+  #[test]
+  fn format_footer_key_hint_uppercases_named_keys() {
+    assert_eq!(format_footer_key_hint("<f5>"), "F5");
+    assert_eq!(format_footer_key_hint("<alt+enter>"), "ALT + ENTER");
+    assert_eq!(format_footer_key_hint("<ctrl+c>"), "CTRL + C");
+    assert_eq!(format_footer_key_hint("<shift+tab>"), "SHIFT + TAB");
+    assert_eq!(format_footer_key_hint("?"), "?");
+    assert_eq!(format_footer_key_hint("x"), "X");
+  }
+
+  #[test]
+  fn format_duration_uses_compact_units() {
+    assert_eq!(format_duration(chrono::Duration::milliseconds(131)), "131ms");
+    assert_eq!(format_duration(chrono::Duration::milliseconds(1300)), "1.3s");
+    assert_eq!(format_duration(chrono::Duration::milliseconds(1000)), "1s");
+    assert_eq!(format_duration(chrono::Duration::milliseconds(62_000)), "1m 02s");
   }
 
   #[test]
@@ -1478,10 +1656,11 @@ mod tests {
     .unwrap();
 
     let text = footer_help_text(&config, Focus::Editor, false, "", None);
-    assert!(text.contains("x current") || text.contains("x") && text.contains("current"));
-    assert!(text.contains("<f2>") || text.contains("f2"));
+    assert!(text.contains("X") && text.contains("Current"));
+    assert!(text.contains("F2"));
+    assert!(!text.contains("f2"));
     let abort = footer_help_text(&config, Focus::Editor, true, "", None);
-    assert!(abort.contains("z abort") || abort.contains("z") && abort.contains("abort"));
+    assert!(abort.contains("Z") && abort.contains("Abort"));
   }
 
   #[test]
@@ -1496,5 +1675,30 @@ mod tests {
     app.last_focused_component();
     assert!(app.popup.is_none());
     assert!(!app.help_open);
+  }
+
+  #[test]
+  fn tabs_footer_and_duration_use_the_chrome_copy() {
+    use ratatui::{Terminal, backend::TestBackend};
+
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut app = test_app(Focus::Editor);
+    app.config = toml::from_str(default_config_contents()).unwrap();
+    let end = chrono::Utc::now();
+    app.state.last_query_start = Some(end - chrono::Duration::milliseconds(131));
+    app.state.last_query_end = Some(end);
+    let mut terminal = Terminal::new(TestBackend::new(100, 42)).unwrap();
+    terminal.draw(|f| app.draw_layout(f, tx.clone()).unwrap()).unwrap();
+    let buf = terminal.backend().buffer();
+    let rendered: String = buf.content.iter().map(|cell| cell.symbol()).collect();
+    assert!(rendered.contains("Query"), "{rendered}");
+    assert!(rendered.contains("History"));
+    assert!(rendered.contains("Favorites"));
+    assert!(rendered.contains("F5"));
+    assert!(rendered.contains("131ms"), "duration missing: {rendered}");
+    assert!(!rendered.contains("00:"));
+    let footer_y = 41;
+    let colors: std::collections::HashSet<_> = (0..100).map(|x| buf[(x, footer_y)].fg).collect();
+    assert!(colors.len() > 1, "footer should style keys and labels separately");
   }
 }

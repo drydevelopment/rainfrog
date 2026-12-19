@@ -1,15 +1,31 @@
 use crossterm::event::KeyCode;
+use ratatui::text::{Line, Text};
 
-use super::{PopUp, PopUpPayload};
-use crate::{app::AppState, config::Config, focus::Focus};
+use super::{PopUp, PopUpKind, PopUpPayload};
+use crate::{
+  action::Action,
+  app::{AppState, format_footer_key_hint},
+  config::Config,
+  focus::Focus,
+};
 
 pub struct Help {
-  body: String,
+  lines: Vec<String>,
+  offset: u16,
 }
 
 impl Help {
   pub fn new(focus: Focus, config: &Config) -> Self {
-    Self { body: help_body(focus, config) }
+    Self { lines: help_lines(focus, config), offset: 0 }
+  }
+
+  fn max_offset(&self) -> u16 {
+    self.lines.len().saturating_sub(1) as u16
+  }
+
+  fn scroll_by(&mut self, delta: i16) {
+    let next = i32::from(self.offset) + i32::from(delta);
+    self.offset = next.clamp(0, i32::from(self.max_offset())) as u16;
   }
 }
 
@@ -21,20 +37,56 @@ impl PopUp for Help {
   ) -> color_eyre::eyre::Result<Option<PopUpPayload>> {
     match key.code {
       KeyCode::Esc | KeyCode::Char('?') | KeyCode::F(1) => Ok(Some(PopUpPayload::Cancel)),
+      KeyCode::Char('j') | KeyCode::Char('J') | KeyCode::Down => {
+        self.scroll_by(1);
+        Ok(None)
+      },
+      KeyCode::Char('k') | KeyCode::Char('K') | KeyCode::Up => {
+        self.scroll_by(-1);
+        Ok(None)
+      },
+      KeyCode::PageDown => {
+        self.scroll_by(8);
+        Ok(None)
+      },
+      KeyCode::PageUp => {
+        self.scroll_by(-8);
+        Ok(None)
+      },
+      KeyCode::Home | KeyCode::Char('g') => {
+        self.offset = 0;
+        Ok(None)
+      },
+      KeyCode::End | KeyCode::Char('G') => {
+        self.offset = self.max_offset();
+        Ok(None)
+      },
       _ => Ok(None),
     }
   }
 
   fn get_cta_text(&self, _app_state: &AppState) -> String {
-    self.body.clone()
+    self.lines.join("\n")
+  }
+
+  fn get_cta(&self, _app_state: &AppState) -> Text<'static> {
+    Text::from(self.lines.clone().into_iter().map(Line::from).collect::<Vec<_>>())
   }
 
   fn get_actions_text(&self, _app_state: &AppState) -> String {
-    "[Esc/?/F1] close".to_owned()
+    "J/K scroll  PGUP/PGDN page  ESC close".to_owned()
   }
 
   fn get_title(&self) -> &'static str {
     " Help "
+  }
+
+  fn kind(&self) -> PopUpKind {
+    PopUpKind::Help
+  }
+
+  fn scroll_offset(&self) -> u16 {
+    self.offset
   }
 
   fn area_percent(&self) -> (u16, u16) {
@@ -46,45 +98,107 @@ impl PopUp for Help {
   }
 }
 
-fn help_group(action: &str) -> &'static str {
-  if action.starts_with("Focus")
-    || action.contains("CycleFocus")
-    || action == "ToggleDataFullscreen"
-  {
-    "Focus / layout"
-  } else if action.contains("Submit")
-    || action.contains("Query")
-    || action == "AbortQuery"
-    || action == "FormatQuery"
-    || action == "Help"
-  {
-    "Run"
-  } else {
-    "Pane"
+fn help_heading(focus: Focus) -> &'static str {
+  match focus {
+    Focus::Editor => "Query editor",
+    Focus::Menu => "Schema",
+    Focus::Data => "Results",
+    Focus::History => "History",
+    Focus::Favorites => "Favorites",
+    Focus::PopUp => "Popup",
   }
 }
 
-fn help_body(focus: Focus, config: &Config) -> String {
-  let mut lines = vec![format!("Help — {focus:?}")];
-  let pairs = config.keybindings.listed_bindings(focus);
+fn help_group(action: &Action) -> &'static str {
+  match action {
+    Action::FocusMenu
+    | Action::FocusEditor
+    | Action::FocusData
+    | Action::FocusHistory
+    | Action::FocusFavorites
+    | Action::CycleFocusForwards
+    | Action::CycleFocusBackwards
+    | Action::ToggleDataFullscreen
+    | Action::IncreaseSectionSize
+    | Action::DecreaseSectionSize => "Focus / layout",
+    Action::SubmitEditorQuery
+    | Action::SubmitEditorQueryBypassParser
+    | Action::SubmitEditorBuffer
+    | Action::AbortQuery
+    | Action::FormatQuery
+    | Action::Help
+    | Action::Query(..)
+    | Action::QueryScript { .. } => "Run",
+    _ => "Pane",
+  }
+}
+
+fn help_lines(focus: Focus, config: &Config) -> Vec<String> {
+  let mut lines = vec![help_heading(focus).to_owned()];
+  let mut pairs = config.keybindings.listed_bindings(focus);
+  pairs.sort_by(|left, right| {
+    help_group(&left.1)
+      .cmp(help_group(&right.1))
+      .then(left.1.help_label().cmp(&right.1.help_label()))
+      .then(left.0.cmp(&right.0))
+  });
   if !pairs.is_empty() {
     let mut current_group = "";
     for (hint, action) in pairs {
+      if matches!(action, Action::NoOp) {
+        continue;
+      }
       let group = help_group(&action);
       if group != current_group {
         current_group = group;
         lines.push(String::new());
         lines.push(group.to_owned());
       }
-      lines.push(format!("  {hint}  {action}"));
+      lines.push(format!("  {}  {}", format_footer_key_hint(&hint), action.help_label()));
     }
   }
   if focus == Focus::Editor {
     lines.push(String::new());
-    lines.push("Vim (query editor)".to_owned());
+    lines.push("Vim".to_owned());
     lines.push("  h j k l  motions; w/b/e words; V visual-line; yy/dd/p yank/cut/put".to_owned());
-    lines.push("  See src/vim.rs and the README query editor table.".to_owned());
-    lines.push("  Insert: Esc normal, F1 help (`?` inserts a question mark).".to_owned());
+    lines.push("  j/k move by line; J joins; p pastes after, P before".to_owned());
+    lines.push("  Insert: ESC normal. F1 opens Help (`?` inserts a question mark).".to_owned());
   }
-  lines.join("\n")
+  lines
+}
+
+#[cfg(test)]
+mod tests {
+  use crossterm::event::{KeyCode, KeyEvent};
+
+  use super::*;
+  use crate::components::app_state_with_focus;
+  use crate::config::default_config_contents;
+
+  #[test]
+  fn help_uses_human_labels_and_uppercase_keys() {
+    let config: Config = toml::from_str(default_config_contents()).unwrap();
+    let help = Help::new(Focus::Editor, &config);
+    let body = help.lines.join("\n");
+    assert!(body.contains("Query editor"));
+    assert!(body.contains("Run current"));
+    assert!(body.contains("F5"));
+    assert!(body.contains("ALT + ENTER") || body.contains("F5"));
+    assert!(!body.contains("SubmitEditorQuery"));
+    assert!(!body.contains("src/vim.rs"));
+    assert!(body.contains("  h j k l"));
+  }
+
+  #[test]
+  fn help_j_k_change_scroll_offset_and_esc_cancels() {
+    let config: Config = toml::from_str(default_config_contents()).unwrap();
+    let mut help = Help::new(Focus::Editor, &config);
+    let mut state = app_state_with_focus(Focus::PopUp);
+    help.handle_key_events(KeyEvent::from(KeyCode::Char('j')), &mut state).unwrap();
+    assert_eq!(help.offset, 1);
+    help.handle_key_events(KeyEvent::from(KeyCode::Char('k')), &mut state).unwrap();
+    assert_eq!(help.offset, 0);
+    let payload = help.handle_key_events(KeyEvent::from(KeyCode::Esc), &mut state).unwrap();
+    assert!(matches!(payload, Some(PopUpPayload::Cancel)));
+  }
 }

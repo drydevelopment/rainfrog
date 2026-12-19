@@ -1,6 +1,6 @@
 use crossterm::event::KeyCode;
 
-use super::{PopUp, PopUpPayload};
+use super::{PopUp, PopUpKind, PopUpPayload};
 
 #[derive(Debug)]
 pub struct ConfirmScript {
@@ -39,5 +39,24 @@ impl PopUp for ConfirmScript {
 
   fn get_actions_text(&self, _app_state: &crate::app::AppState) -> String {
     "[Y]es to run all | [N]o to cancel".to_owned()
+  }
+
+  fn kind(&self) -> PopUpKind {
+    PopUpKind::Danger
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use ratatui::style::Color;
+
+  use super::*;
+  use crate::popups::PopUp;
+
+  #[test]
+  fn confirm_script_uses_a_red_border() {
+    let popup = ConfirmScript::new(vec!["drop t;".into()], vec!["DROP".into()], false);
+    assert_eq!(popup.kind(), PopUpKind::Danger);
+    assert_eq!(popup.border_style().fg, Some(Color::Red));
   }
 }

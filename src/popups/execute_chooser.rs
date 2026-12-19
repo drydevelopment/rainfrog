@@ -1,6 +1,10 @@
 use crossterm::event::KeyCode;
+use ratatui::{
+  style::Style,
+  text::{Line, Span, Text},
+};
 
-use super::{PopUp, PopUpPayload};
+use super::{PopUp, PopUpKind, PopUpPayload};
 use crate::sql_script::ExecuteChoice;
 
 #[derive(Debug)]
@@ -63,12 +67,30 @@ impl PopUp for ExecuteChooser {
     lines.join("\n")
   }
 
+  fn get_cta(&self, _app_state: &crate::app::AppState) -> Text<'static> {
+    if self.options.is_empty() {
+      return Text::from("Execute");
+    }
+    let mut lines = vec![Line::from("Execute")];
+    for (index, choice) in self.options.iter().enumerate() {
+      let marker = if index == self.selected { '>' } else { ' ' };
+      let content = format!("{marker} {}", choice.label);
+      let style = if choice.buffer { Style::new().dim() } else { Style::default() };
+      lines.push(Line::from(Span::styled(content, style)));
+    }
+    Text::from(lines)
+  }
+
   fn get_actions_text(&self, _app_state: &crate::app::AppState) -> String {
-    "[j/k] move | [Enter] run | [Esc] cancel".to_owned()
+    "J/K move  ENTER run  ESC cancel".to_owned()
   }
 
   fn get_title(&self) -> &'static str {
     " Execute "
+  }
+
+  fn kind(&self) -> PopUpKind {
+    PopUpKind::List
   }
 
   fn area_percent(&self) -> (u16, u16) {
@@ -98,7 +120,7 @@ mod tests {
         buffer: false,
       },
       ExecuteChoice {
-        label: "entire buffer".into(),
+        label: "Entire Buffer".into(),
         query: "select 1;\nselect 2;".into(),
         current: false,
         buffer: true,

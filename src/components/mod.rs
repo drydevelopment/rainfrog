@@ -39,6 +39,7 @@ pub(crate) fn app_state_with_focus(focus: crate::focus::Focus) -> AppState {
     query_task_running: false,
     connection_label: String::new(),
     execution_log: Vec::new(),
+    script_progress: None,
   }
 }
 

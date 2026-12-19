@@ -329,28 +329,27 @@ impl Component for Favorites {
       _ => {},
     };
 
-    let item_lines = filtered_items.into_iter().enumerate().map(|(i, h)| {
+    let item_lines = filtered_items
+      .into_iter()
+      .enumerate()
+      .map(|(i, h)| {
         let selected = self.list_state.selected() == Some(i);
-        let color = if selected && focused { Color::Blue } else { Color::default() };
-        let max_lines = 1_usize.max(area.height.saturating_sub(6) as usize);
-        let mut lines = h
-          .query_lines[0..max_lines.min(h.query_lines.len())]
-          .iter()
-          .map(|s| Line::from(s.clone()).style(Style::default().fg(color)))
-          .collect::<Vec<Line>>();
-        if h.query_lines.len() > max_lines {
-          lines.push(Line::from(format!("... and {} more lines", h.query_lines.len().saturating_sub(max_lines))).style(Style::default().fg(color)));
-        }
-        lines.insert(
-          0,
-          Line::from(format!("{}{}", if self.copied && selected { " copied! - " } else { "" }, h.name))
-            .style(if focused { Color::Yellow } else { Color::default() }),
-        );
-        lines.push(
-          Line::from("----------------------------------------------------------------------------------------------------------------------------------------------------------------")
-            .style(Style::default().fg(color)),
-        );
-        ListItem::new(Text::from_iter(lines))
+        let preview =
+          h.query_lines.iter().find(|line| !line.trim().is_empty()).cloned().unwrap_or_default();
+        let preview = crate::components::history::truncate_preview(&preview, 48);
+        let copied = if self.copied && selected { "copied  " } else { "" };
+        let style = if selected && focused {
+          Style::new().add_modifier(Modifier::REVERSED)
+        } else {
+          Style::default()
+        };
+        ListItem::new(Line::from(vec![
+          Span::styled(
+            format!("{copied}{}  ", h.name),
+            if selected && focused { style } else { Style::new().dim() },
+          ),
+          Span::styled(preview, style),
+        ]))
       })
       .collect::<Vec<ListItem>>();
 

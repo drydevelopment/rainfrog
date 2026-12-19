@@ -122,7 +122,7 @@ pub fn render_dropdown(
     List::new(items).block(
       Block::default()
         .borders(Borders::ALL)
-        .title(" suggestions ")
+        .title(" Suggestions ")
         .border_style(Style::default().fg(Color::LightBlue)),
     ),
     area,

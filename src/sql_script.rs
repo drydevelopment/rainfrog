@@ -125,7 +125,7 @@ pub fn execute_choices(
     })
     .collect();
   choices.push(ExecuteChoice {
-    label: format!("entire buffer ({} statements)", stmts.len()),
+    label: format!("Entire Buffer ({} statements)", stmts.len()),
     query: buffer.to_owned(),
     current: false,
     buffer: true,

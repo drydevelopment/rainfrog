@@ -101,3 +101,34 @@ pub enum Action {
   SaveFavorite(String, Vec<String>),
   DeleteFavorite(String),
 }
+
+impl Action {
+  pub fn help_label(&self) -> String {
+    match self {
+      Action::SubmitEditorQuery => "Run current".to_owned(),
+      Action::SubmitEditorQueryBypassParser => "Run without parser".to_owned(),
+      Action::SubmitEditorBuffer => "Run buffer".to_owned(),
+      Action::FormatQuery => "Format".to_owned(),
+      Action::AbortQuery => "Abort".to_owned(),
+      Action::Help => "Help".to_owned(),
+      Action::FocusMenu => "Focus Schema".to_owned(),
+      Action::FocusEditor => "Focus Query".to_owned(),
+      Action::FocusData => "Focus Results".to_owned(),
+      Action::FocusHistory => "Focus History".to_owned(),
+      Action::FocusFavorites => "Focus Favorites".to_owned(),
+      Action::CycleFocusForwards => "Next pane".to_owned(),
+      Action::CycleFocusBackwards => "Previous pane".to_owned(),
+      Action::ToggleDataFullscreen => "Toggle fullscreen".to_owned(),
+      Action::IncreaseSectionSize => "Widen pane".to_owned(),
+      Action::DecreaseSectionSize => "Narrow pane".to_owned(),
+      Action::ShowDataOutput => "Show Output".to_owned(),
+      Action::ShowDataResults => "Show Results".to_owned(),
+      Action::ClearExecutionLog => "Clear Output".to_owned(),
+      Action::RequestExternalEditor => "External editor".to_owned(),
+      Action::Quit => "Quit".to_owned(),
+      Action::LoadMenu => "Reload Schema".to_owned(),
+      Action::TriggerCompletion => "Complete".to_owned(),
+      other => other.to_string(),
+    }
+  }
+}
