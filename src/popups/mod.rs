@@ -1,15 +1,30 @@
 use color_eyre::eyre::Result;
 use crossterm::event::KeyEvent;
+use ratatui::{
+  style::{Color, Style},
+  text::Text,
+};
 use sqlparser::ast::Statement;
 
 use crate::{app::AppState, database::Rows};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PopUpKind {
+  Confirm,
+  Danger,
+  List,
+  Help,
+}
+
 pub mod confirm_bypass;
 pub mod confirm_export;
 pub mod confirm_query;
+pub mod confirm_script;
 pub mod confirm_tx;
 pub mod confirm_yank;
+pub mod execute_chooser;
 pub mod exporting;
+pub mod help;
 pub mod name_favorite;
 
 // since popups are meant to overlay the entire app and capture
@@ -27,6 +42,8 @@ pub enum PopUpPayload {
   ConfirmExport(bool),
   ConfirmYank(bool),
   NamedFavorite(String, Vec<String>),
+  SubmitQuery { query: String, bypass: bool, buffer: bool },
+  ConfirmScript { statements: Vec<String>, bypass: bool },
 }
 
 pub trait PopUp {
@@ -50,5 +67,38 @@ pub trait PopUp {
   #[allow(unused_variables)]
   fn get_actions_text(&self, app_state: &AppState) -> String {
     "".to_string()
+  }
+
+  fn get_title(&self) -> &'static str {
+    " Confirm "
+  }
+
+  fn kind(&self) -> PopUpKind {
+    PopUpKind::Confirm
+  }
+
+  fn border_style(&self) -> Style {
+    match self.kind() {
+      PopUpKind::Confirm => Style::default().fg(Color::Yellow),
+      PopUpKind::Danger => Style::default().fg(Color::Red),
+      PopUpKind::List => Style::default().fg(Color::White),
+      PopUpKind::Help => Style::default().fg(Color::Gray),
+    }
+  }
+
+  fn get_cta(&self, app_state: &AppState) -> Text<'static> {
+    Text::from(self.get_cta_text(app_state))
+  }
+
+  fn scroll_offset(&self) -> u16 {
+    0
+  }
+
+  fn area_percent(&self) -> (u16, u16) {
+    (50, 50)
+  }
+
+  fn cta_percent(&self) -> u16 {
+    50
   }
 }

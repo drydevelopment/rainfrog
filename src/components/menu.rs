@@ -8,7 +8,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use super::{Component, Frame, is_printable_key};
 use crate::{
   action::{Action, MenuItemKind, MenuPreview, MenuTarget},
-  app::AppState,
+  app::{AppState, format_footer_key_hint},
   config::Config,
   database::Rows,
   focus::Focus,
@@ -93,7 +93,7 @@ impl Menu {
   fn draw_loading_skeleton(&self, f: &mut Frame<'_>, area: Rect, focused: bool, focus_hint: &str) {
     let border_style = if focused { Style::default().fg(Color::Green) } else { Style::new().dim() };
     let block = Block::default()
-      .title(format!(" 󰦄  loading...{focus_hint} (schema) "))
+      .title(format!(" 󰦄  Loading…{focus_hint} (Schema) "))
       .borders(Borders::ALL)
       .border_style(border_style)
       .padding(Padding { left: 0, right: 1, top: 0, bottom: 0 });
@@ -539,7 +539,7 @@ impl Component for Menu {
       .config
       .keybindings
       .hint_for_action(app_state.focus, &Action::FocusMenu, "<alt+1>")
-      .map_or_else(String::new, |hint| format!(" {hint}"));
+      .map_or_else(String::new, |hint| format!(" {}", format_footer_key_hint(&hint)));
     if self.loading {
       self.draw_loading_skeleton(f, area, focused, &focus_hint);
       return Ok(());
@@ -583,7 +583,7 @@ impl Component for Menu {
       match i {
         x if x == self.schema_index => {
           let block = Block::default()
-            .title(format!(" 󰦄  {schema_label}{focus_hint} (schema) "))
+            .title(format!(" 󰦄  {schema_label}{focus_hint} (Schema) "))
             .borders(Borders::ALL)
             .border_style(if focused && self.menu_focus == MenuFocus::Schema {
               Style::default().fg(Color::Green)
@@ -625,55 +625,55 @@ impl Component for Menu {
                     MenuItemKind::Table => ListItem::new(Text::from(vec![
                       Line::from(display_name),
                       Line::from(if app_state.query_task_running {
-                        " ├[...] rows"
+                        " ├[...] Rows"
                       } else {
-                        " ├[<enter>] rows"
+                        " ├[ENTER] Rows"
                       }),
                       Line::from(if app_state.query_task_running {
-                        " ├[...] columns"
+                        " ├[...] Columns"
                       } else {
-                        " ├[1] columns"
+                        " ├[1] Columns"
                       }),
                       Line::from(if app_state.query_task_running {
-                        " ├[...] constraints"
+                        " ├[...] Constraints"
                       } else {
-                        " ├[2] constraints"
+                        " ├[2] Constraints"
                       }),
                       Line::from(if app_state.query_task_running {
-                        " ├[...] indexes"
+                        " ├[...] Indexes"
                       } else {
-                        " ├[3] indexes"
+                        " ├[3] Indexes"
                       }),
                       Line::from(if app_state.query_task_running {
-                        " └[...] rls policies"
+                        " └[...] RLS Policies"
                       } else {
-                        " └[4] rls policies"
+                        " └[4] RLS Policies"
                       }),
                     ])),
                     MenuItemKind::View { .. } => ListItem::new(Text::from(vec![
                       Line::from(display_name),
                       Line::from(if app_state.query_task_running {
-                        " ├[...] rows"
+                        " ├[...] Rows"
                       } else {
-                        " ├[<enter>] rows"
+                        " ├[ENTER] Rows"
                       }),
                       Line::from(if app_state.query_task_running {
-                        " ├[...] columns"
+                        " ├[...] Columns"
                       } else {
-                        " ├[1] columns"
+                        " ├[1] Columns"
                       }),
                       Line::from(if app_state.query_task_running {
-                        " └[...] schema definition"
+                        " └[...] Schema Definition"
                       } else {
-                        " └[2] schema definition"
+                        " └[2] Schema Definition"
                       }),
                     ])),
                     MenuItemKind::Function => ListItem::new(Text::from(vec![
                       Line::from(display_name),
                       Line::from(if app_state.query_task_running {
-                        " └[...] schema definition"
+                        " └[...] Schema Definition"
                       } else {
-                        " └[<enter>] schema definition"
+                        " └[ENTER] Schema Definition"
                       }),
                     ])),
                   }
@@ -757,8 +757,29 @@ mod tests {
 
     let rendered: String =
       terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect();
-    assert!(rendered.contains("loading..."));
+    assert!(rendered.contains("Loading…"));
     assert!(rendered.contains("██████████"));
+  }
+
+  #[test]
+  fn nested_table_actions_use_title_case() {
+    let mut menu = Menu::new();
+    menu.set_table_list(Some(Ok(Rows {
+      headers: Vec::new(),
+      rows: vec![vec!["public".into(), "users".into(), "table".into()]],
+      rows_affected: None,
+    })));
+    let backend = ratatui::backend::TestBackend::new(40, 16);
+    let mut terminal = ratatui::Terminal::new(backend).unwrap();
+    terminal
+      .draw(|frame| {
+        menu.draw(frame, frame.area(), &app_state_with_focus(Focus::Menu)).unwrap();
+      })
+      .unwrap();
+    let rendered: String =
+      terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect();
+    assert!(rendered.contains("Rows"));
+    assert!(rendered.contains("RLS Policies"));
   }
 
   #[test]
@@ -784,8 +805,9 @@ mod tests {
 
     let rendered: String =
       terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect();
-    assert!(rendered.contains("<ctrl+h>"));
+    assert!(rendered.contains("CTRL + H"));
     assert!(!rendered.contains("<alt+1>"));
+    assert!(!rendered.contains("ALT + 1"));
   }
 
   #[test]

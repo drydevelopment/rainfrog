@@ -12,21 +12,32 @@ use futures::stream::StreamExt;
 use sqlparser::ast::Statement;
 use sqlx::{
   Column, Either, Row, ValueRef,
-  sqlite::{Sqlite, SqliteConnectOptions, SqlitePoolOptions},
+  pool::PoolConnection,
+  sqlite::{Sqlite, SqliteConnectOptions, SqliteConnection, SqlitePoolOptions},
 };
+use tokio::sync::Mutex;
 use tracing::Instrument;
 
 use super::{
   Database, DbTaskResult, Driver, Header, Headers, QueryResultsWithMetadata, QueryTask, Rows,
-  Value, builtin_functions,
+  ScriptProgress, ScriptStatementExec, Value, builtin_functions,
 };
 use crate::completion::{TableColumns, TableRef, table_columns_from_rows};
 
 type SqliteTransaction = sqlx::Transaction<'static, Sqlite>;
 type TransactionAcquireTask = tokio::task::JoinHandle<Result<SqliteTransaction>>;
 type TransactionTask = tokio::task::JoinHandle<(QueryResultsWithMetadata, SqliteTransaction)>;
+type SqlitePooledConn = Arc<Mutex<PoolConnection<Sqlite>>>;
+type SqliteConnectTask = tokio::task::JoinHandle<Result<SqlitePooledConn>>;
 enum SqliteTask {
   Query(QueryTask),
+  Script {
+    connect: Option<SqliteConnectTask>,
+    query: Option<QueryTask>,
+    conn: Option<SqlitePooledConn>,
+    statements: Vec<ScriptStatementExec>,
+    index: usize,
+  },
   TxConnect {
     handle: TransactionAcquireTask,
     first_query: String,
@@ -86,11 +97,36 @@ impl Database for SqliteDriver {
     Ok(())
   }
 
+  async fn start_script(&mut self, statements: Vec<ScriptStatementExec>) -> Result<()> {
+    if statements.is_empty() {
+      return Ok(());
+    }
+    let pool = self.pool.clone().unwrap();
+    self.task = Some(SqliteTask::Script {
+      connect: Some(tokio::spawn(
+        async move { Ok(Arc::new(Mutex::new(pool.acquire().await?))) }.in_current_span(),
+      )),
+      query: None,
+      conn: None,
+      statements,
+      index: 0,
+    });
+    Ok(())
+  }
+
   async fn abort_query(&mut self) -> Result<bool> {
     match self.task.take() {
       Some(task) => {
         match task {
           SqliteTask::Query(handle) => handle.abort(),
+          SqliteTask::Script { connect, query, .. } => {
+            if let Some(handle) = connect {
+              handle.abort();
+            }
+            if let Some(handle) = query {
+              handle.abort();
+            }
+          },
           SqliteTask::TxConnect { handle, .. } => handle.abort(),
           SqliteTask::TxStart(handle) => handle.abort(),
           _ => {},
@@ -110,6 +146,103 @@ impl Database for SqliteDriver {
         } else {
           let result = handle.await?;
           (DbTaskResult::Finished(result), None)
+        }
+      },
+      Some(SqliteTask::Script { connect, query, conn, statements, index }) => {
+        if let Some(handle) = connect {
+          if !handle.is_finished() {
+            (
+              DbTaskResult::Pending,
+              Some(SqliteTask::Script { connect: Some(handle), query, conn, statements, index }),
+            )
+          } else {
+            match handle.await? {
+              Ok(acquired) => {
+                let current = &statements[index];
+                (
+                  DbTaskResult::Pending,
+                  Some(SqliteTask::Script {
+                    connect: None,
+                    query: Some(spawn_script_query(
+                      acquired.clone(),
+                      current.sql.clone(),
+                      current.statement_type.clone(),
+                    )),
+                    conn: Some(acquired),
+                    statements,
+                    index,
+                  }),
+                )
+              },
+              Err(e) => {
+                let current = &statements[index];
+                (
+                  DbTaskResult::ScriptProgress(ScriptProgress {
+                    result: QueryResultsWithMetadata::new(Err(e), current.statement_type.clone()),
+                    sql: current.sql.clone(),
+                    index,
+                    total: statements.len(),
+                    done: true,
+                  }),
+                  None,
+                )
+              },
+            }
+          }
+        } else if let Some(handle) = query {
+          if !handle.is_finished() {
+            (
+              DbTaskResult::Pending,
+              Some(SqliteTask::Script {
+                connect: None,
+                query: Some(handle),
+                conn,
+                statements,
+                index,
+              }),
+            )
+          } else {
+            let result = handle.await?;
+            let sql = statements[index].sql.clone();
+            let total = statements.len();
+            let done = result.results.is_err() || index + 1 >= total;
+            if done {
+              (
+                DbTaskResult::ScriptProgress(ScriptProgress {
+                  result,
+                  sql,
+                  index,
+                  total,
+                  done: true,
+                }),
+                None,
+              )
+            } else {
+              let next_index = index + 1;
+              let next = &statements[next_index];
+              let next_query = conn.as_ref().map(|acquired| {
+                spawn_script_query(acquired.clone(), next.sql.clone(), next.statement_type.clone())
+              });
+              (
+                DbTaskResult::ScriptProgress(ScriptProgress {
+                  result,
+                  sql,
+                  index,
+                  total,
+                  done: false,
+                }),
+                Some(SqliteTask::Script {
+                  connect: None,
+                  query: next_query,
+                  conn,
+                  statements,
+                  index: next_index,
+                }),
+              )
+            }
+          }
+        } else {
+          (DbTaskResult::NoTask, None)
         }
       },
       Some(SqliteTask::TxConnect {
@@ -331,6 +464,24 @@ impl SqliteDriver {
 
 async fn query_with_pool(pool: Arc<sqlx::Pool<Sqlite>>, query: String) -> Result<Rows> {
   query_with_stream(&*pool.clone(), &query).await
+}
+
+async fn query_with_conn(conn: &mut SqliteConnection, query: String) -> Result<Rows> {
+  query_with_stream(conn, &query).await
+}
+
+fn spawn_script_query(
+  conn: Arc<Mutex<PoolConnection<Sqlite>>>,
+  sql: String,
+  statement_type: Option<Statement>,
+) -> QueryTask {
+  tokio::spawn(
+    async move {
+      let results = query_with_conn(conn.lock().await.as_mut(), sql).await;
+      QueryResultsWithMetadata::new(results, statement_type)
+    }
+    .in_current_span(),
+  )
 }
 
 fn spawn_tx_task(
@@ -586,5 +737,70 @@ mod tests {
         vec![r#"{"key": "value"}"#.to_owned()],
       ]
     );
+  }
+
+  #[tokio::test]
+  async fn start_script_runs_statements_in_order_and_keeps_last_result() {
+    let pool = Arc::new(
+      SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap(),
+    );
+    let mut driver = SqliteDriver { pool: Some(pool), task: None };
+    driver
+      .start_script(vec![
+        ScriptStatementExec { sql: "create table t(id integer)".into(), statement_type: None },
+        ScriptStatementExec { sql: "insert into t values (1), (2)".into(), statement_type: None },
+        ScriptStatementExec { sql: "select id from t order by id".into(), statement_type: None },
+      ])
+      .await
+      .unwrap();
+
+    let mut lines = 0usize;
+    let last = loop {
+      match driver.get_query_results().await.unwrap() {
+        DbTaskResult::Pending => tokio::time::sleep(std::time::Duration::from_millis(1)).await,
+        DbTaskResult::ScriptProgress(progress) => {
+          lines += 1;
+          assert!(progress.result.results.is_ok());
+          if progress.done {
+            break progress;
+          }
+        },
+        other => panic!("unexpected {other:?}"),
+      }
+    };
+    assert_eq!(lines, 3);
+    assert_eq!(last.index, 2);
+    assert_eq!(last.total, 3);
+    assert_eq!(last.result.results.unwrap().rows, vec![vec!["1".to_owned()], vec!["2".to_owned()]]);
+  }
+
+  #[tokio::test]
+  async fn start_script_stops_on_the_first_error() {
+    let pool = Arc::new(
+      SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap(),
+    );
+    let mut driver = SqliteDriver { pool: Some(pool), task: None };
+    driver
+      .start_script(vec![
+        ScriptStatementExec { sql: "select 1".into(), statement_type: None },
+        ScriptStatementExec { sql: "select * from missing".into(), statement_type: None },
+        ScriptStatementExec { sql: "select 2".into(), statement_type: None },
+      ])
+      .await
+      .unwrap();
+
+    let last = loop {
+      match driver.get_query_results().await.unwrap() {
+        DbTaskResult::Pending => tokio::time::sleep(std::time::Duration::from_millis(1)).await,
+        DbTaskResult::ScriptProgress(progress) => {
+          if progress.done {
+            break progress;
+          }
+        },
+        other => panic!("unexpected {other:?}"),
+      }
+    };
+    assert_eq!(last.index, 1);
+    assert!(last.result.results.is_err());
   }
 }

@@ -12,7 +12,8 @@ use tokio::task::{self, JoinHandle};
 use crate::cli::Driver;
 
 use super::{
-  Database, DbTaskResult, Header, QueryResultsWithMetadata, QueryTask, Rows, builtin_functions,
+  Database, DbTaskResult, Header, QueryResultsWithMetadata, QueryTask, Rows, ScriptProgress,
+  ScriptStatementExec, builtin_functions,
 };
 use crate::completion::{TableColumns, TableRef, table_columns_from_rows};
 
@@ -27,6 +28,13 @@ enum OracleTask {
     use_query_api: bool,
   },
   Query(QueryTask),
+  Script {
+    connect: Option<ConnectionTask>,
+    query: Option<QueryTask>,
+    conn: Option<Arc<Connection>>,
+    statements: Vec<ScriptStatementExec>,
+    index: usize,
+  },
   TxConnect {
     handle: ConnectionTask,
     first_query: String,
@@ -102,11 +110,38 @@ impl Database for OracleDriver {
     Ok(())
   }
 
+  async fn start_script(&mut self, statements: Vec<ScriptStatementExec>) -> Result<()> {
+    if statements.is_empty() {
+      return Ok(());
+    }
+    let pool = self.pool.clone().unwrap();
+    let span = tracing::Span::current();
+    self.task = Some(OracleTask::Script {
+      connect: Some(task::spawn_blocking(move || {
+        let _enter = span.enter();
+        Ok(Arc::new(pool.get()?))
+      })),
+      query: None,
+      conn: None,
+      statements,
+      index: 0,
+    });
+    Ok(())
+  }
+
   async fn abort_query(&mut self) -> Result<bool> {
     if let Some(task) = self.task.take() {
       match task {
         OracleTask::QueryConnect { handle, .. } => handle.abort(),
         OracleTask::Query(handle) => handle.abort(),
+        OracleTask::Script { connect, query, .. } => {
+          if let Some(handle) = connect {
+            handle.abort();
+          }
+          if let Some(handle) = query {
+            handle.abort();
+          }
+        },
         OracleTask::TxConnect { handle, .. } => handle.abort(),
         OracleTask::TxStart(handle) => handle.abort(),
         _ => {},
@@ -178,6 +213,116 @@ impl Database for OracleDriver {
         } else {
           self.querying_conn = None;
           (DbTaskResult::Finished(handle.await?), None)
+        }
+      },
+      Some(OracleTask::Script { connect, query, conn, statements, index }) => {
+        if let Some(handle) = connect {
+          if !handle.is_finished() {
+            (
+              DbTaskResult::Pending,
+              Some(OracleTask::Script { connect: Some(handle), query, conn, statements, index }),
+            )
+          } else {
+            match handle.await? {
+              Ok(acquired) => {
+                self.querying_conn = Some(acquired.clone());
+                let current = &statements[index];
+                let use_query_api = matches!(current.statement_type, Some(Statement::Query(_)));
+                (
+                  DbTaskResult::Pending,
+                  Some(OracleTask::Script {
+                    connect: None,
+                    query: Some(spawn_query_task(
+                      acquired.clone(),
+                      current.sql.clone(),
+                      current.statement_type.clone(),
+                      current.statement_type.clone(),
+                      use_query_api,
+                    )),
+                    conn: Some(acquired),
+                    statements,
+                    index,
+                  }),
+                )
+              },
+              Err(e) => {
+                self.querying_conn = None;
+                let current = &statements[index];
+                (
+                  DbTaskResult::ScriptProgress(ScriptProgress {
+                    result: QueryResultsWithMetadata::new(Err(e), current.statement_type.clone()),
+                    sql: current.sql.clone(),
+                    index,
+                    total: statements.len(),
+                    done: true,
+                  }),
+                  None,
+                )
+              },
+            }
+          }
+        } else if let Some(handle) = query {
+          if !handle.is_finished() {
+            (
+              DbTaskResult::Pending,
+              Some(OracleTask::Script {
+                connect: None,
+                query: Some(handle),
+                conn,
+                statements,
+                index,
+              }),
+            )
+          } else {
+            let result = handle.await?;
+            let sql = statements[index].sql.clone();
+            let total = statements.len();
+            let done = result.results.is_err() || index + 1 >= total;
+            if done {
+              self.querying_conn = None;
+              (
+                DbTaskResult::ScriptProgress(ScriptProgress {
+                  result,
+                  sql,
+                  index,
+                  total,
+                  done: true,
+                }),
+                None,
+              )
+            } else {
+              let next_index = index + 1;
+              let next = &statements[next_index];
+              let use_query_api = matches!(next.statement_type, Some(Statement::Query(_)));
+              let next_query = conn.as_ref().map(|acquired| {
+                spawn_query_task(
+                  acquired.clone(),
+                  next.sql.clone(),
+                  next.statement_type.clone(),
+                  next.statement_type.clone(),
+                  use_query_api,
+                )
+              });
+              (
+                DbTaskResult::ScriptProgress(ScriptProgress {
+                  result,
+                  sql,
+                  index,
+                  total,
+                  done: false,
+                }),
+                Some(OracleTask::Script {
+                  connect: None,
+                  query: next_query,
+                  conn,
+                  statements,
+                  index: next_index,
+                }),
+              )
+            }
+          }
+        } else {
+          (DbTaskResult::NoTask, None)
         }
       },
       Some(OracleTask::TxConnect {

@@ -6,13 +6,22 @@ use tokio::sync::mpsc::UnboundedSender;
 use super::{Component, Frame};
 use crate::{action::Action, app::AppState, config::Config, focus::Focus};
 
+pub(crate) fn truncate_preview(text: &str, max_chars: usize) -> String {
+  let trimmed = text.trim();
+  if trimmed.chars().count() <= max_chars {
+    return trimmed.to_owned();
+  }
+  let mut preview: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
+  preview.push('…');
+  preview
+}
+
 #[derive(Default)]
 pub struct History {
   command_tx: Option<UnboundedSender<Action>>,
   config: Config,
   list_state: ListState,
   copied: bool,
-  last_query_duration: Option<chrono::Duration>,
 }
 
 impl History {
@@ -22,7 +31,6 @@ impl History {
       config: Config::default(),
       list_state: ListState::default(),
       copied: false,
-      last_query_duration: None,
     }
   }
 
@@ -126,30 +134,11 @@ impl Component for History {
 
   fn draw(&mut self, f: &mut Frame<'_>, area: Rect, app_state: &AppState) -> Result<()> {
     let focused = app_state.focus == Focus::History;
-    if let Some(query_start) = app_state.last_query_start {
-      self.last_query_duration = match app_state.last_query_end {
-        Some(end) => Some(end.signed_duration_since(query_start)),
-        None => Some(chrono::Utc::now().signed_duration_since(query_start)),
-      };
-    }
-
-    let duration_string = self.last_query_duration.map_or("".to_string(), |d| {
-      let seconds: f64 = (d.num_milliseconds()
-        % std::cmp::max(1, d.num_minutes()).saturating_mul(60).saturating_mul(1000))
-        as f64
-        / 1000_f64;
-      format!(
-        " {}{}:{}{:.3}s ",
-        if d.num_minutes() < 10 { "0" } else { "" },
-        d.num_minutes(),
-        if seconds < 10.0 { "0" } else { "" },
-        seconds
-      )
+    let block = Block::default().borders(Borders::ALL).border_style(if focused {
+      Style::new().green()
+    } else {
+      Style::new().dim()
     });
-    let block = Block::default()
-      .borders(Borders::ALL)
-      .border_style(if focused { Style::new().green() } else { Style::new().dim() })
-      .title(Line::from(duration_string).right_aligned());
     let scrollbar_margin = area.inner(Margin { vertical: 1, horizontal: 0 });
 
     let items = app_state
@@ -158,26 +147,22 @@ impl Component for History {
       .enumerate()
       .map(|(i, h)| {
         let selected = self.list_state.selected() == Some(i);
-        let color = if selected && focused { Color::Blue } else { Color::default() };
-        let max_lines = 1_usize.max(area.height.saturating_sub(6) as usize);
-        let mut lines = h
-          .query_lines[0..max_lines.min(h.query_lines.len())]
-          .iter()
-          .map(|s| Line::from(s.clone()).style(Style::default().fg(color)))
-          .collect::<Vec<Line>>();
-        if h.query_lines.len() > max_lines {
-          lines.push(Line::from(format!("... and {} more lines", h.query_lines.len().saturating_sub(max_lines))).style(Style::default().fg(color)));
-        }
-        lines.insert(
-          0,
-          Line::from(format!("{}{}", if self.copied && selected { " copied! - " } else { "" }, h.timestamp))
-            .style(if focused { Color::Yellow } else { Color::default() }),
-        );
-        lines.push(
-          Line::from("----------------------------------------------------------------------------------------------------------------------------------------------------------------")
-            .style(Style::default().fg(color)),
-        );
-        ListItem::new(Text::from_iter(lines))
+        let preview =
+          h.query_lines.iter().find(|line| !line.trim().is_empty()).cloned().unwrap_or_default();
+        let preview = truncate_preview(&preview, 48);
+        let copied = if self.copied && selected { "copied  " } else { "" };
+        let style = if selected && focused {
+          Style::new().add_modifier(Modifier::REVERSED)
+        } else {
+          Style::default()
+        };
+        ListItem::new(Line::from(vec![
+          Span::styled(
+            format!("{copied}{}  ", h.timestamp.format("%H:%M:%S")),
+            if selected && focused { style } else { Style::new().dim() },
+          ),
+          Span::styled(preview, style),
+        ]))
       })
       .collect::<Vec<ListItem>>();
 
@@ -207,5 +192,33 @@ impl Component for History {
         .position(self.list_state.selected().unwrap_or(0));
     f.render_stateful_widget(vertical_scrollbar, scrollbar_margin, &mut vertical_scrollbar_state);
     Ok(())
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::app::HistoryEntry;
+  use crate::components::app_state_with_focus;
+
+  #[test]
+  fn history_is_one_line_per_entry_without_dash_rules() {
+    let mut history = History::new();
+    let mut state = app_state_with_focus(Focus::History);
+    state.history = vec![
+      HistoryEntry {
+        query_lines: vec!["select 1;".into(), "select extra;".into()],
+        timestamp: chrono::Local::now(),
+      },
+      HistoryEntry { query_lines: vec!["select 2;".into()], timestamp: chrono::Local::now() },
+    ];
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(60, 12)).unwrap();
+    terminal.draw(|frame| history.draw(frame, frame.area(), &state).unwrap()).unwrap();
+    let rendered: String =
+      terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect();
+    assert!(rendered.contains("select 1;"));
+    assert!(rendered.contains("select 2;"));
+    assert!(!rendered.contains("select extra;"));
+    assert!(!rendered.contains("---"));
   }
 }

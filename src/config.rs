@@ -345,6 +345,21 @@ impl KeyBindings {
     hints.sort_unstable();
     hints
   }
+
+  pub fn listed_bindings(&self, focus: Focus) -> Vec<(String, Action)> {
+    let Some(bindings) = self.get(&focus) else {
+      return Vec::new();
+    };
+    let mut pairs: Vec<_> = bindings
+      .iter()
+      .filter(|(_, action)| !matches!(action, Action::NoOp))
+      .map(|(keys, action)| (key_sequence_to_hint(keys), action.clone()))
+      .collect();
+    pairs.sort_by(|left, right| {
+      left.1.help_label().cmp(&right.1.help_label()).then(left.0.cmp(&right.0))
+    });
+    pairs
+  }
 }
 
 impl<'de> Deserialize<'de> for KeyBindings {
