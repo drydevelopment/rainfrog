@@ -8,6 +8,10 @@ Fork versions are `{upstream}-dry.N` (for example `0.4.7-dry.1`): fork cut `N` o
 
 ## [Unreleased]
 
+### Changed
+
+- Fork CD no longer publishes crate `rainfrog` to crates.io or pushes Docker Hub. `Cargo.toml` sets `publish = false` until this fork has its own crate name.
+
 ## [0.4.7-dry.2] - 2026-12-18
 
 Second drydevelopment cut, based on upstream 0.4.7. Query run model, TUI chrome, and wrap-safe keyword highlighting.
