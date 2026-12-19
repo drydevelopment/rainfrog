@@ -11,7 +11,7 @@ Upstream `make release` (in the `Makefile`) is built for `achristmascarl/rainfro
 3. That tag matches `.github/workflows/cd.yml` (`[v]?[0-9]+.[0-9]+.[0-9]+`).
 4. CD then GitHub-releases binaries, **`cargo publish`es crate `rainfrog`**, and pushes Docker `achristmascarl/rainfrog`.
 
-A tag like `v0.4.8` on this origin would look like an upstream release and can fire that workflow if fork secrets exist. Do not use `make release` here. Do not `cargo publish`.
+A tag like `v0.4.8` on this origin would look like an upstream release and can fire that workflow if fork secrets exist. Do not use `make release` here. Do not `cargo publish`. This fork’s `cd.yml` has no cargo-publish or Docker Hub jobs, and `Cargo.toml` sets `publish = false`, so even a matching tag cannot publish the upstream crate name. When this fork has its own crates.io package, that will be a separately named crate.
 
 ## Version numbers
 
@@ -71,7 +71,7 @@ Do this only from a clean `main` that already contains the work you want in the 
 2. Move `CHANGELOG.md` `## [Unreleased]` entries into a new `## [0.4.7-dry.N] - YYYY-MM-DD` section. Leave an empty Unreleased heading.
 3. `make fork-release version=0.4.7-dry.N`
 
-`make fork-release` bumps `Cargo.toml`, commits, tags `v0.4.7-dry.N`, pushes `main` and the tag, and opens a **GitHub Release on drydevelopment/rainfrog**. It does not publish to crates.io or Docker Hub.
+`make fork-release` bumps `Cargo.toml`, commits, tags `v0.4.7-dry.N`, pushes `main` and the tag, and opens a **GitHub Release on drydevelopment/rainfrog**. It does not publish to crates.io or Docker Hub. GitHub Release notes should not present the cut as a crates.io package.
 
 Install from that tag with cargo or a local build (`rf` wrapper), not Homebrew’s `rainfrog` (that is upstream).
 
