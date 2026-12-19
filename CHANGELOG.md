@@ -30,6 +30,7 @@ Fork versions are `{upstream}-dry.N` (for example `0.4.7-dry.1`): fork cut `N` o
 ### Fixed
 
 - Visual-line (`V`) parks the cursor at column 0 of the current row so long SQL stays on the left of the query editor.
+- Opening table Constraints (and other long preview SQL) no longer panics in the query editor when soft-wrap and keyword highlighting both apply.
 
 ## [0.4.7-dry.1] - 2026-12-18
 

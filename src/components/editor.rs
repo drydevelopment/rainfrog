@@ -1,3 +1,6 @@
+use std::collections::HashSet;
+use std::sync::OnceLock;
+
 use color_eyre::eyre::Result;
 use crossterm::event::{KeyEvent, MouseEvent, MouseEventKind};
 use ratatui::prelude::*;
@@ -34,8 +37,17 @@ enum SubmitIntent {
   Chooser(Vec<ExecuteChoice>),
 }
 
-fn keyword_regex() -> String {
-  format!("(?i)(^|[^a-zA-Z0-9\'\"`._]+)({})\\b", get_keywords().join("|"))
+fn sql_keywords() -> &'static HashSet<String> {
+  static KEYWORDS: OnceLock<HashSet<String>> = OnceLock::new();
+  KEYWORDS.get_or_init(|| get_keywords().into_iter().map(|k| k.to_ascii_uppercase()).collect())
+}
+
+fn is_sql_ident_char(c: char) -> bool {
+  c.is_ascii_alphanumeric() || c == '_'
+}
+
+fn is_sql_keyword_prefix(c: char) -> bool {
+  is_sql_ident_char(c) || c == '.' || c == '\'' || c == '"' || c == '`'
 }
 
 #[derive(Default)]
@@ -144,7 +156,9 @@ impl Editor<'_> {
 
   fn configure_textarea(textarea: &mut TextArea<'_>) {
     textarea.set_wrap_mode(WrapMode::WordOrGlyph);
-    textarea.set_search_pattern(keyword_regex()).unwrap();
+    // Keyword highlighting is painted in highlight_sql_syntax. ratatui-textarea 0.9.2
+    // panics in debug on wrapped lines when a search match does not overlap the
+    // current wrap segment (`then_some` still subtracts the byte offsets).
   }
 
   pub fn with_completion_channels(client: CompletionClient) -> Self {
@@ -619,6 +633,7 @@ enum SqlStyle {
   Comment,
   String,
   Number,
+  Keyword,
   Other,
 }
 
@@ -693,6 +708,24 @@ fn classify_sql_line(line: &str, in_block_comment: &mut bool) -> Vec<SqlStyle> {
       }
       continue;
     }
+    if chars[i].is_ascii_alphabetic() {
+      let start = i;
+      i += 1;
+      while i < chars.len() && is_sql_ident_char(chars[i]) {
+        i += 1;
+      }
+      let prefix_ok = start == 0 || !is_sql_keyword_prefix(chars[start - 1]);
+      let suffix_ok = i == chars.len() || !is_sql_ident_char(chars[i]);
+      if prefix_ok && suffix_ok {
+        let token: String = chars[start..i].iter().collect();
+        if sql_keywords().contains(&token.to_ascii_uppercase()) {
+          for cell in out.iter_mut().take(i).skip(start) {
+            *cell = SqlStyle::Keyword;
+          }
+        }
+      }
+      continue;
+    }
     i += 1;
   }
   out
@@ -733,6 +766,9 @@ fn highlight_sql_syntax(buf: &mut Buffer, inner: Rect, lines: &[String], gutter_
           },
           SqlStyle::Number => {
             buf[(x, y)].set_fg(Color::LightYellow);
+          },
+          SqlStyle::Keyword => {
+            buf[(x, y)].set_style(Style::default().fg(Color::Magenta).bold());
           },
           SqlStyle::Other => {},
         }
@@ -1002,7 +1038,6 @@ impl Component for Editor<'_> {
     self.textarea.set_cursor_line_style(Style::default().not_underlined());
     self.textarea.set_hard_tab_indent(false);
     self.textarea.set_tab_length(2);
-    self.textarea.set_search_style(Style::default().fg(Color::Magenta).bold());
     f.render_widget(&self.textarea, area);
     let gutter_width = self.textarea.lines().len().max(1).ilog10() as u16 + 3;
     if self.vim_state.mode == Mode::VisualLine {
@@ -1040,7 +1075,6 @@ mod tests {
   fn highlights_consecutive_keywords() {
     let mut editor = Editor::new();
     editor.textarea = TextArea::from(["SELECT FROM WHERE"]);
-    editor.textarea.set_search_pattern(keyword_regex()).unwrap();
     editor.textarea.move_cursor(CursorMove::End);
     let mut terminal = Terminal::new(TestBackend::new(30, 3)).unwrap();
 
@@ -1057,6 +1091,29 @@ mod tests {
       .map(|cell| cell.symbol())
       .collect();
     assert_eq!(highlighted, "SELECTFROMWHERE");
+  }
+
+  #[test]
+  fn wrapping_constraints_preview_query_does_not_panic() {
+    let mut editor = Editor::new();
+    editor
+      .update(
+        Action::QueryToEditor(vec![
+          "select constraint_name, * from information_schema.table_constraints where table_schema = 'public' and table_name = 'users'".into(),
+        ]),
+        &app_state_with_focus(Focus::Editor),
+      )
+      .unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(40, 12)).unwrap();
+    terminal
+      .draw(|frame| editor.draw(frame, frame.area(), &app_state_with_focus(Focus::Editor)).unwrap())
+      .unwrap();
+    let rendered: String =
+      terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect();
+    assert!(rendered.to_ascii_lowercase().contains("select"), "{rendered}");
+    let keyword_cells =
+      terminal.backend().buffer().content.iter().filter(|cell| cell.fg == Color::Magenta).count();
+    assert!(keyword_cells > 0, "wrapped SQL should still highlight keywords");
   }
 
   #[test]
