@@ -8,6 +8,15 @@ Fork versions are `{upstream}-dry.N` (for example `0.4.7-dry.1`): fork cut `N` o
 
 ## [Unreleased]
 
+### Added
+
+- Result-set tabs in the Data pane: each F5 / menu Query that produces a grid appends a tab instead of replacing the last one. Switch with `[` / `]` or click; close with `x`. Output stays `o` / `r`.
+
+### Changed
+
+- F9 / run buffer appends a result tab per SELECT (including 0-row) instead of keeping only the last grid. Stop-on-error keeps earlier tabs; DML-only scripts leave existing grids.
+- Result-set tabs cap at 10 (oldest dropped) and use a truncated SQL preview as the label.
+
 ### Fixed
 
 - Command formatter that exits without reading stdin now reports the child's exit and stderr instead of `Broken pipe`.

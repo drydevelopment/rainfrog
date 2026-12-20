@@ -29,6 +29,50 @@ use crate::{
 const MAX_COLUMN_WIDTH: u16 = 36;
 const TITLE_CELL_PREVIEW_MAX_CHARS: usize = 96;
 
+/// Padding and divider passed to the result-set `Tabs` widget. Matches Query tabs.
+const RESULT_TAB_PADDING_LEFT: &str = " ";
+const RESULT_TAB_PADDING_RIGHT: &str = "";
+const RESULT_TAB_DIVIDER: &str = " ";
+
+/// Hard cap so a long script cannot unbounded-grow RAM. Oldest tab is dropped.
+const MAX_RESULT_TABS: usize = 10;
+const RESULT_TAB_LABEL_MAX_COLS: usize = 24;
+
+/// Collapse SQL to one line, strip `<>`, and truncate to ~24 columns.
+fn format_result_tab_label(sql: &str, fallback_n: usize) -> String {
+  let collapsed = sql.split_whitespace().collect::<Vec<_>>().join(" ");
+  let stripped: String = collapsed.chars().filter(|&c| c != '<' && c != '>').collect();
+  if stripped.is_empty() {
+    return format!("Result {fallback_n}");
+  }
+  truncate_tab_label(&stripped, RESULT_TAB_LABEL_MAX_COLS)
+}
+
+fn truncate_tab_label(text: &str, max_cols: usize) -> String {
+  if UnicodeWidthStr::width(text) <= max_cols {
+    return text.to_owned();
+  }
+  if max_cols == 0 {
+    return String::new();
+  }
+  let ellipsis = "…";
+  let ellipsis_width = UnicodeWidthStr::width(ellipsis);
+  let target = max_cols.saturating_sub(ellipsis_width);
+  let mut used = 0_usize;
+  let mut end = 0_usize;
+  for (idx, grapheme) in text.grapheme_indices(true) {
+    let grapheme_width = grapheme.width();
+    if used.saturating_add(grapheme_width) > target {
+      break;
+    }
+    used = used.saturating_add(grapheme_width);
+    end = idx + grapheme.len();
+  }
+  let mut out = text[..end].to_owned();
+  out.push_str(ellipsis);
+  out
+}
+
 #[allow(clippy::large_enum_variant)]
 #[derive(Default)]
 pub enum DataState<'a> {
@@ -51,27 +95,88 @@ pub struct ExplainOffsets {
 }
 
 pub trait SettableDataTable<'a> {
-  fn set_data_state(&mut self, data: Option<Result<Rows>>, statement_type: Option<Statement>);
+  /// Apply query results. Returns `true` when a result tab was appended
+  /// (including when the cap dropped the oldest so the count stays at 10).
+  fn set_data_state(
+    &mut self,
+    data: Option<Result<Rows>>,
+    statement_type: Option<Statement>,
+  ) -> bool;
+  fn set_tab_sql(&mut self, sql: Option<&str>);
   fn set_loading(&mut self);
   fn set_cancelled(&mut self);
+  fn result_tab_count(&self) -> usize;
+  fn dismiss_overlay(&mut self);
 }
 
 pub trait DataComponent<'a>: Component + SettableDataTable<'a> {}
 impl<'a, T> DataComponent<'a> for T where T: Component + SettableDataTable<'a> {}
 
-#[derive(Default)]
-pub struct Data<'a> {
-  command_tx: Option<UnboundedSender<Action>>,
-  config: Config,
+struct ResultTab<'a> {
+  label: String,
+  state: DataState<'a>,
   scrollable: ScrollTable<'a>,
-  data_state: DataState<'a>,
   explain_scroll: Option<ExplainOffsets>,
   explain_width: u16,
   explain_height: u16,
   explain_max_x_offset: u16,
   explain_max_y_offset: u16,
+}
+
+impl<'a> ResultTab<'a> {
+  fn empty() -> Self {
+    Self {
+      label: String::new(),
+      state: DataState::Blank,
+      scrollable: ScrollTable::default(),
+      explain_scroll: None,
+      explain_width: 0,
+      explain_height: 0,
+      explain_max_x_offset: 0,
+      explain_max_y_offset: 0,
+    }
+  }
+}
+
+/// Maps a click column to a result tab using the same layout as ratatui `Tabs`
+/// with `padding(" ", "")` and `divider(" ")`.
+fn result_tab_at(tabs_area: Rect, titles: &[impl AsRef<str>], column: u16) -> Option<usize> {
+  if column < tabs_area.left() || column >= tabs_area.right() {
+    return None;
+  }
+  let mut x = tabs_area.left();
+  let last = titles.len().saturating_sub(1);
+  for (i, title) in titles.iter().enumerate() {
+    if x >= tabs_area.right() {
+      break;
+    }
+    let mut width = UnicodeWidthStr::width(RESULT_TAB_PADDING_LEFT)
+      .saturating_add(UnicodeWidthStr::width(title.as_ref()))
+      .saturating_add(UnicodeWidthStr::width(RESULT_TAB_PADDING_RIGHT));
+    if i != last {
+      width = width.saturating_add(UnicodeWidthStr::width(RESULT_TAB_DIVIDER));
+    }
+    let end = x.saturating_add(width as u16).min(tabs_area.right());
+    if column < end {
+      return Some(i);
+    }
+    x = end;
+  }
+  None
+}
+
+#[derive(Default)]
+pub struct Data<'a> {
+  command_tx: Option<UnboundedSender<Action>>,
+  config: Config,
+  tabs: Vec<ResultTab<'a>>,
+  selected: usize,
+  overlay: DataState<'a>,
   view: DataPaneView,
   output_offset: u16,
+  tab_strip: Option<Rect>,
+  next_tab_number: usize,
+  pending_tab_sql: Option<String>,
 }
 
 fn error_text(error: &eyre::Report) -> String {
@@ -117,119 +222,226 @@ fn format_execution_log(lines: &[ExecutionLogLine]) -> Text<'static> {
   Text::from(out)
 }
 
-impl Data<'_> {
+impl<'a> Data<'a> {
   pub fn new() -> Self {
     Data {
       command_tx: None,
       view: DataPaneView::Results,
       output_offset: 0,
       config: Config::default(),
-      scrollable: ScrollTable::default(),
-      data_state: DataState::Blank,
-      explain_scroll: None,
-      explain_width: 0,
-      explain_height: 0,
-      explain_max_x_offset: 0,
-      explain_max_y_offset: 0,
+      tabs: Vec::new(),
+      selected: 0,
+      overlay: DataState::Blank,
+      tab_strip: None,
+      next_tab_number: 1,
+      pending_tab_sql: None,
     }
   }
 
+  fn should_show_overlay(&self) -> bool {
+    match &self.overlay {
+      DataState::Loading | DataState::Error(_) | DataState::Cancelled => true,
+      DataState::RowsAffected(_) | DataState::StatementCompleted(_) | DataState::Blank => {
+        self.tabs.is_empty()
+      },
+      DataState::HasResults(_) | DataState::NoResults | DataState::Explain(_) => false,
+    }
+  }
+
+  fn selected_tab_mut(&mut self) -> Option<&mut ResultTab<'a>> {
+    self.tabs.get_mut(self.selected)
+  }
+
+  fn tab_titles(&self) -> Vec<String> {
+    self.tabs.iter().map(|tab| tab.label.clone()).collect()
+  }
+
+  fn push_result_tab(&mut self, mut tab: ResultTab<'a>) {
+    if self.next_tab_number < 1 {
+      self.next_tab_number = 1;
+    }
+    if tab.label.is_empty() {
+      let fallback_n = self.next_tab_number;
+      tab.label = match self.pending_tab_sql.take() {
+        Some(sql) => format_result_tab_label(&sql, fallback_n),
+        None => format!("Result {fallback_n}"),
+      };
+    } else {
+      self.pending_tab_sql = None;
+    }
+    self.next_tab_number = self.next_tab_number.saturating_add(1);
+    if self.tabs.len() >= MAX_RESULT_TABS {
+      self.tabs.remove(0);
+    }
+    self.tabs.push(tab);
+    self.selected = self.tabs.len() - 1;
+    self.overlay = DataState::Blank;
+  }
+
+  fn select_result_tab(&mut self, index: usize) {
+    if index < self.tabs.len() {
+      self.selected = index;
+      self.overlay = DataState::Blank;
+    }
+  }
+
+  fn select_prev_result_tab(&mut self) {
+    let count = self.tabs.len();
+    if count <= 1 {
+      return;
+    }
+    self.selected = if self.selected == 0 { count - 1 } else { self.selected - 1 };
+    self.overlay = DataState::Blank;
+  }
+
+  fn select_next_result_tab(&mut self) {
+    let count = self.tabs.len();
+    if count <= 1 {
+      return;
+    }
+    self.selected = (self.selected + 1) % count;
+    self.overlay = DataState::Blank;
+  }
+
+  fn close_selected_result_tab(&mut self) {
+    if self.tabs.is_empty() {
+      return;
+    }
+    self.tabs.remove(self.selected);
+    if self.tabs.is_empty() {
+      self.selected = 0;
+    } else if self.selected >= self.tabs.len() {
+      self.selected = self.tabs.len() - 1;
+    }
+    self.overlay = DataState::Blank;
+  }
+
   pub fn scroll(&mut self, direction: ScrollDirection) {
-    if let DataState::Explain(_) = self.data_state {
-      if let Some(offsets) = self.explain_scroll.clone() {
+    if self.should_show_overlay() {
+      return;
+    }
+    let Some(tab) = self.selected_tab_mut() else {
+      return;
+    };
+    if let DataState::Explain(_) = tab.state {
+      if let Some(offsets) = tab.explain_scroll.clone() {
         match direction {
           ScrollDirection::Up => {
-            self.explain_scroll = Some(ExplainOffsets {
+            tab.explain_scroll = Some(ExplainOffsets {
               y_offset: offsets.y_offset.saturating_sub(1),
               x_offset: offsets.x_offset,
             });
           },
           ScrollDirection::Down => {
-            self.explain_scroll = Some(ExplainOffsets {
+            tab.explain_scroll = Some(ExplainOffsets {
               y_offset: offsets.y_offset.saturating_add(1),
               x_offset: offsets.x_offset,
             });
           },
           ScrollDirection::Left => {
-            self.explain_scroll = Some(ExplainOffsets {
+            tab.explain_scroll = Some(ExplainOffsets {
               y_offset: offsets.y_offset,
               x_offset: offsets.x_offset.saturating_sub(2),
             });
           },
           ScrollDirection::Right => {
-            self.explain_scroll = Some(ExplainOffsets {
+            tab.explain_scroll = Some(ExplainOffsets {
               y_offset: offsets.y_offset,
               x_offset: offsets.x_offset.saturating_add(2),
             });
           },
         };
       }
-    } else if let DataState::HasResults(_) = self.data_state {
-      self.scrollable.scroll(direction);
+    } else if let DataState::HasResults(_) = tab.state {
+      tab.scrollable.scroll(direction);
     }
   }
 
   pub fn top(&mut self) {
-    if let DataState::Explain(_) = self.data_state {
-      match self.explain_scroll {
+    if self.should_show_overlay() {
+      return;
+    }
+    let Some(tab) = self.selected_tab_mut() else {
+      return;
+    };
+    if let DataState::Explain(_) = tab.state {
+      match tab.explain_scroll {
         Some(ExplainOffsets { x_offset, .. }) => {
-          self.explain_scroll = Some(ExplainOffsets { y_offset: 0, x_offset });
+          tab.explain_scroll = Some(ExplainOffsets { y_offset: 0, x_offset });
         },
         _ => {
-          self.explain_scroll = Some(ExplainOffsets { y_offset: 0, x_offset: 0 });
+          tab.explain_scroll = Some(ExplainOffsets { y_offset: 0, x_offset: 0 });
         },
       }
-    } else if let DataState::HasResults(_) = self.data_state {
-      self.scrollable.top_row();
+    } else if let DataState::HasResults(_) = tab.state {
+      tab.scrollable.top_row();
     }
   }
 
   pub fn bottom(&mut self) {
-    if let DataState::Explain(_) = self.data_state {
-      match self.explain_scroll {
+    if self.should_show_overlay() {
+      return;
+    }
+    let Some(tab) = self.selected_tab_mut() else {
+      return;
+    };
+    if let DataState::Explain(_) = tab.state {
+      match tab.explain_scroll {
         Some(ExplainOffsets { x_offset, .. }) => {
-          self.explain_scroll =
-            Some(ExplainOffsets { y_offset: self.explain_max_y_offset, x_offset });
+          tab.explain_scroll =
+            Some(ExplainOffsets { y_offset: tab.explain_max_y_offset, x_offset });
         },
         _ => {
-          self.explain_scroll =
-            Some(ExplainOffsets { y_offset: self.explain_max_y_offset, x_offset: 0 });
+          tab.explain_scroll =
+            Some(ExplainOffsets { y_offset: tab.explain_max_y_offset, x_offset: 0 });
         },
       }
-    } else if let DataState::HasResults(_) = self.data_state {
-      self.scrollable.bottom_row();
+    } else if let DataState::HasResults(_) = tab.state {
+      tab.scrollable.bottom_row();
     }
   }
 
   pub fn left(&mut self) {
-    if let DataState::Explain(_) = self.data_state {
-      match self.explain_scroll {
+    if self.should_show_overlay() {
+      return;
+    }
+    let Some(tab) = self.selected_tab_mut() else {
+      return;
+    };
+    if let DataState::Explain(_) = tab.state {
+      match tab.explain_scroll {
         Some(ExplainOffsets { y_offset, .. }) => {
-          self.explain_scroll = Some(ExplainOffsets { y_offset, x_offset: 0 });
+          tab.explain_scroll = Some(ExplainOffsets { y_offset, x_offset: 0 });
         },
         _ => {
-          self.explain_scroll = Some(ExplainOffsets { y_offset: 0, x_offset: 0 });
+          tab.explain_scroll = Some(ExplainOffsets { y_offset: 0, x_offset: 0 });
         },
       }
-    } else if let DataState::HasResults(_) = self.data_state {
-      self.scrollable.first_column();
+    } else if let DataState::HasResults(_) = tab.state {
+      tab.scrollable.first_column();
     }
   }
 
   pub fn right(&mut self) {
-    if let DataState::Explain(_) = self.data_state {
-      match self.explain_scroll {
+    if self.should_show_overlay() {
+      return;
+    }
+    let Some(tab) = self.selected_tab_mut() else {
+      return;
+    };
+    if let DataState::Explain(_) = tab.state {
+      match tab.explain_scroll {
         Some(ExplainOffsets { y_offset, .. }) => {
-          self.explain_scroll =
-            Some(ExplainOffsets { y_offset, x_offset: self.explain_max_x_offset });
+          tab.explain_scroll =
+            Some(ExplainOffsets { y_offset, x_offset: tab.explain_max_x_offset });
         },
         _ => {
-          self.explain_scroll =
-            Some(ExplainOffsets { y_offset: 0, x_offset: self.explain_max_x_offset });
+          tab.explain_scroll =
+            Some(ExplainOffsets { y_offset: 0, x_offset: tab.explain_max_x_offset });
         },
       }
-    } else if let DataState::HasResults(_) = self.data_state {
-      self.scrollable.last_column();
+    } else if let DataState::HasResults(_) = tab.state {
+      tab.scrollable.last_column();
     }
   }
 
@@ -313,6 +525,95 @@ impl Data<'_> {
     value.to_owned()
   }
 
+  fn selected_result_row_count(&self) -> Option<i64> {
+    if self.should_show_overlay() {
+      return None;
+    }
+    match self.tabs.get(self.selected).map(|tab| &tab.state) {
+      Some(DataState::HasResults(rows)) => Some(rows.rows.len() as i64),
+      _ => None,
+    }
+  }
+
+  fn yank_visible(&mut self) -> Result<()> {
+    let tx = self.command_tx.clone().unwrap();
+    if self.should_show_overlay() {
+      if let DataState::Error(err) = &self.overlay {
+        tx.send(Action::CopyData(error_text(err)))?;
+      }
+      return Ok(());
+    }
+    let Some(tab) = self.tabs.get_mut(self.selected) else {
+      return Ok(());
+    };
+    match &tab.state {
+      DataState::HasResults(Rows { rows, .. }) => {
+        let should_render_as_paragraph =
+          rows.len() == 1 && rows.first().is_some_and(|row| row.len() == 1);
+        if should_render_as_paragraph {
+          let cell = rows.first().and_then(|row| row.first()).cloned().unwrap_or_default();
+          tx.send(Action::CopyData(cell))?;
+          tab.scrollable.transition_selection_mode(Some(SelectionMode::Copied));
+        } else {
+          let (x, y) = tab.scrollable.get_cell_offsets();
+          let row = &rows[y];
+          match tab.scrollable.get_selection_mode() {
+            Some(SelectionMode::Row) => {
+              let row_string = row.join(", ");
+              tx.send(Action::CopyData(row_string))?;
+              tab.scrollable.transition_selection_mode(Some(SelectionMode::Copied));
+            },
+            Some(SelectionMode::Cell) => {
+              if let Some(cell) = row.get(x) {
+                tx.send(Action::CopyData(cell.clone()))?;
+                tab.scrollable.transition_selection_mode(Some(SelectionMode::Copied));
+              }
+            },
+            _ => {},
+          }
+        }
+      },
+      DataState::Explain(text) => {
+        tx.send(Action::CopyData(text.to_string()))?;
+        tab.scrollable.transition_selection_mode(Some(SelectionMode::Copied));
+      },
+      _ => {},
+    }
+    Ok(())
+  }
+
+  fn results_title_extra(&self) -> String {
+    if self.should_show_overlay() {
+      return String::new();
+    }
+    let Some(tab) = self.tabs.get(self.selected) else {
+      return String::new();
+    };
+    if let DataState::HasResults(Rows { rows, .. }) = &tab.state {
+      let (x, y) = tab.scrollable.get_cell_offsets();
+      let row = rows.get(y);
+      return match tab.scrollable.get_selection_mode() {
+        Some(SelectionMode::Row) => {
+          format!(" (row {} of {})", y.saturating_add(1), rows.len())
+        },
+        Some(SelectionMode::Cell) => {
+          let cell = row
+            .and_then(|row| row.get(x))
+            .map(|c| Self::preview_text(c, TITLE_CELL_PREVIEW_MAX_CHARS))
+            .unwrap_or_default();
+          format!(" (row {} of {}) - {} ", y.saturating_add(1), rows.len(), cell)
+        },
+        Some(SelectionMode::Copied) => format!(" ({} rows) - copied! ", rows.len()),
+        _ => format!(" ({} rows)", rows.len()),
+      };
+    }
+    if matches!(tab.scrollable.get_selection_mode(), Some(SelectionMode::Copied)) {
+      " - copied! ".to_owned()
+    } else {
+      String::new()
+    }
+  }
+
   fn pane_title_line(&self, focus_hint: &str, extra: &str, app_state: &AppState) -> Line<'static> {
     let results_style =
       if self.view == DataPaneView::Results { Style::new().reversed() } else { Style::new().dim() };
@@ -337,31 +638,35 @@ impl Data<'_> {
 }
 
 impl<'a> SettableDataTable<'a> for Data<'a> {
-  fn set_data_state(&mut self, data: Option<Result<Rows>>, statement_type: Option<Statement>) {
-    self.explain_width = 0;
-    self.explain_height = 0;
-    self.explain_max_x_offset = 0;
-    self.explain_max_y_offset = 0;
-    self.explain_scroll = None;
-    self.scrollable = ScrollTable::default();
-    match data {
+  fn set_data_state(
+    &mut self,
+    data: Option<Result<Rows>>,
+    statement_type: Option<Statement>,
+  ) -> bool {
+    let mut tab = ResultTab::empty();
+    let appended = match data {
       Some(Ok(rows)) => {
         if rows.rows.is_empty() && rows.rows_affected.is_some_and(|n| n > 0) {
-          self.data_state = DataState::RowsAffected(rows.rows_affected.unwrap());
+          self.overlay = DataState::RowsAffected(rows.rows_affected.unwrap());
+          false
         } else if rows.rows.is_empty()
           && statement_type.is_some()
           && !matches!(statement_type, Some(Statement::Query(_)))
         {
-          self.data_state = DataState::StatementCompleted(statement_type.unwrap());
+          self.overlay = DataState::StatementCompleted(statement_type.unwrap());
+          false
         } else if rows.rows.is_empty() {
-          self.data_state = DataState::NoResults;
+          tab.state = DataState::NoResults;
+          self.push_result_tab(tab);
+          true
         } else if matches!(statement_type, Some(Statement::Explain { .. })) {
-          self.explain_width =
+          tab.explain_width =
             rows.rows.iter().fold(0_u16, |acc, r| acc.max(r.join(" ").len() as u16));
-          self.explain_height = rows.rows.len() as u16;
-          self.explain_scroll = Some(ExplainOffsets { y_offset: 0, x_offset: 0 });
-          self.data_state =
-            DataState::Explain(Text::from_iter(rows.rows.iter().map(|r| r.join(" "))));
+          tab.explain_height = rows.rows.len() as u16;
+          tab.explain_scroll = Some(ExplainOffsets { y_offset: 0, x_offset: 0 });
+          tab.state = DataState::Explain(Text::from_iter(rows.rows.iter().map(|r| r.join(" "))));
+          self.push_result_tab(tab);
+          true
         } else {
           let row_spacing_enabled = self.config.settings.data_row_spacer.unwrap_or(false);
           let row_bottom_margin: u16 = if row_spacing_enabled { 1 } else { 0 };
@@ -402,25 +707,47 @@ impl<'a> SettableDataTable<'a> for Data<'a> {
             .style(Style::default())
             .column_spacing(COLUMN_SPACING)
             .row_highlight_style(Style::default().fg(Color::LightBlue).reversed().bold());
-          self.scrollable.set_table(buf_table, column_widths, rows.rows.len(), data_row_offset);
-          self.data_state = DataState::HasResults(rows);
+          tab.scrollable.set_table(buf_table, column_widths, rows.rows.len(), data_row_offset);
+          tab.state = DataState::HasResults(rows);
+          self.push_result_tab(tab);
+          true
         }
       },
       Some(Err(e)) => {
-        self.data_state = DataState::Error(e);
+        self.overlay = DataState::Error(e);
+        false
       },
       _ => {
-        self.data_state = DataState::Blank;
+        if self.tabs.is_empty() {
+          self.overlay = DataState::Blank;
+        }
+        false
       },
+    };
+    if !appended {
+      self.pending_tab_sql = None;
     }
+    appended
+  }
+
+  fn set_tab_sql(&mut self, sql: Option<&str>) {
+    self.pending_tab_sql = sql.map(str::to_owned);
   }
 
   fn set_loading(&mut self) {
-    self.data_state = DataState::Loading;
+    self.overlay = DataState::Loading;
   }
 
   fn set_cancelled(&mut self) {
-    self.data_state = DataState::Cancelled;
+    self.overlay = DataState::Cancelled;
+  }
+
+  fn result_tab_count(&self) -> usize {
+    self.tabs.len()
+  }
+
+  fn dismiss_overlay(&mut self) {
+    self.overlay = DataState::Blank;
   }
 }
 
@@ -463,6 +790,16 @@ impl Component for Data<'_> {
       MouseEventKind::ScrollRight => {
         self.scroll(ScrollDirection::Right);
       },
+      MouseEventKind::Up(_) if self.view == DataPaneView::Results && !self.tabs.is_empty() => {
+        if let Some(strip) = self.tab_strip
+          && strip.contains(Position::new(mouse.column, mouse.row))
+        {
+          let titles = self.tab_titles();
+          if let Some(index) = result_tab_at(strip, &titles, mouse.column) {
+            self.select_result_tab(index);
+          }
+        }
+      },
       _ => {},
     };
     Ok(None)
@@ -499,12 +836,8 @@ impl Component for Data<'_> {
         self.command_tx.clone().unwrap().send(Action::ToggleDataFullscreen)?;
       },
       Input { key: Key::Char('P'), .. } => {
-        if let DataState::HasResults(rows) = &self.data_state {
-          self
-            .command_tx
-            .clone()
-            .unwrap()
-            .send(Action::RequestExportData(rows.rows.len() as i64))?;
+        if let Some(n) = self.selected_result_row_count() {
+          self.command_tx.clone().unwrap().send(Action::RequestExportData(n))?;
         }
       },
       Input { key: Key::Right, .. } | Input { key: Key::Char('l'), .. } => {
@@ -520,10 +853,14 @@ impl Component for Data<'_> {
         self.scroll(ScrollDirection::Up);
       },
       Input { key: Key::Char('e'), .. } | Input { key: Key::Char('w'), .. } => {
-        self.scrollable.next_column();
+        if let Some(tab) = self.selected_tab_mut() {
+          tab.scrollable.next_column();
+        }
       },
       Input { key: Key::Char('b'), ctrl: false, .. } => {
-        self.scrollable.prev_column();
+        if let Some(tab) = self.selected_tab_mut() {
+          tab.scrollable.prev_column();
+        }
       },
       Input { key: Key::Char('g'), .. } => {
         self.top();
@@ -540,82 +877,65 @@ impl Component for Data<'_> {
       Input { key: Key::Char('{'), .. }
       | Input { key: Key::Char('b'), ctrl: true, .. }
       | Input { key: Key::PageUp, .. } => {
-        self.scrollable.pg_up();
+        if let Some(tab) = self.selected_tab_mut() {
+          tab.scrollable.pg_up();
+        }
       },
       Input { key: Key::Char('}'), .. }
       | Input { key: Key::Char('f'), ctrl: true, .. }
       | Input { key: Key::PageDown, .. } => {
-        self.scrollable.pg_down();
-      },
-      Input { key: Key::Char('v'), .. } => {
-        self.scrollable.transition_selection_mode(Some(SelectionMode::Cell));
-      },
-      Input { key: Key::Char('V'), .. } => {
-        self.scrollable.transition_selection_mode(Some(SelectionMode::Row));
-      },
-      Input { key: Key::Enter, .. } => {
-        match self.scrollable.get_selection_mode() {
-          Some(SelectionMode::Row) => {
-            self.scrollable.transition_selection_mode(Some(SelectionMode::Cell));
-          },
-          None | Some(SelectionMode::Copied) => {
-            self.scrollable.transition_selection_mode(Some(SelectionMode::Row));
-          },
-          _ => {},
-        };
-      },
-      Input { key: Key::Backspace, .. } => {
-        match self.scrollable.get_selection_mode() {
-          Some(SelectionMode::Row) => {
-            self.scrollable.transition_selection_mode(None);
-          },
-          Some(SelectionMode::Cell) => {
-            self.scrollable.transition_selection_mode(Some(SelectionMode::Row));
-          },
-          _ => {},
-        };
-      },
-      Input { key: Key::Char('y'), .. } => {
-        if let DataState::HasResults(Rows { rows, .. }) = &self.data_state {
-          let should_render_as_paragraph =
-            rows.len() == 1 && rows.first().is_some_and(|row| row.len() == 1);
-          if should_render_as_paragraph {
-            let cell = rows.first().and_then(|row| row.first()).cloned().unwrap_or_default();
-            self.command_tx.clone().unwrap().send(Action::CopyData(cell))?;
-            self.scrollable.transition_selection_mode(Some(SelectionMode::Copied));
-          } else {
-            let (x, y) = self.scrollable.get_cell_offsets();
-            let row = &rows[y];
-            match self.scrollable.get_selection_mode() {
-              Some(SelectionMode::Row) => {
-                let row_string = row.join(", ");
-                self.command_tx.clone().unwrap().send(Action::CopyData(row_string))?;
-                self.scrollable.transition_selection_mode(Some(SelectionMode::Copied));
-              },
-              Some(SelectionMode::Cell) => {
-                if let Some(cell) = row.get(x) {
-                  self.command_tx.clone().unwrap().send(Action::CopyData(cell.clone()))?;
-                  self.scrollable.transition_selection_mode(Some(SelectionMode::Copied));
-                }
-              },
-              _ => {},
-            }
-          }
-        } else if let DataState::Explain(text) = &self.data_state {
-          self.command_tx.clone().unwrap().send(Action::CopyData(text.to_string()))?;
-          self.scrollable.transition_selection_mode(Some(SelectionMode::Copied));
-        } else if let DataState::Error(err) = &self.data_state {
-          self.command_tx.clone().unwrap().send(Action::CopyData(error_text(err)))?;
-          self.scrollable.transition_selection_mode(Some(SelectionMode::Copied));
+        if let Some(tab) = self.selected_tab_mut() {
+          tab.scrollable.pg_down();
         }
       },
+      Input { key: Key::Char('v'), .. } => {
+        if let Some(tab) = self.selected_tab_mut() {
+          tab.scrollable.transition_selection_mode(Some(SelectionMode::Cell));
+        }
+      },
+      Input { key: Key::Char('V'), .. } => {
+        if let Some(tab) = self.selected_tab_mut() {
+          tab.scrollable.transition_selection_mode(Some(SelectionMode::Row));
+        }
+      },
+      Input { key: Key::Enter, .. } => {
+        if let Some(tab) = self.selected_tab_mut() {
+          match tab.scrollable.get_selection_mode() {
+            Some(SelectionMode::Row) => {
+              tab.scrollable.transition_selection_mode(Some(SelectionMode::Cell));
+            },
+            None | Some(SelectionMode::Copied) => {
+              tab.scrollable.transition_selection_mode(Some(SelectionMode::Row));
+            },
+            _ => {},
+          };
+        }
+      },
+      Input { key: Key::Backspace, .. } => {
+        if let Some(tab) = self.selected_tab_mut() {
+          match tab.scrollable.get_selection_mode() {
+            Some(SelectionMode::Row) => {
+              tab.scrollable.transition_selection_mode(None);
+            },
+            Some(SelectionMode::Cell) => {
+              tab.scrollable.transition_selection_mode(Some(SelectionMode::Row));
+            },
+            _ => {},
+          };
+        }
+      },
+      Input { key: Key::Char('y'), .. } => {
+        self.yank_visible()?;
+      },
       Input { key: Key::Char('Y'), .. } => {
-        if let DataState::HasResults(rows) = &self.data_state {
-          self.command_tx.clone().unwrap().send(Action::RequestYankAll(rows.rows.len() as i64))?;
+        if let Some(n) = self.selected_result_row_count() {
+          self.command_tx.clone().unwrap().send(Action::RequestYankAll(n))?;
         }
       },
       Input { key: Key::Esc, .. } => {
-        self.scrollable.transition_selection_mode(None);
+        if let Some(tab) = self.selected_tab_mut() {
+          tab.scrollable.transition_selection_mode(None);
+        }
       },
       _ => {},
     };
@@ -631,11 +951,31 @@ impl Component for Data<'_> {
       Action::ShowDataResults => {
         self.view = DataPaneView::Results;
       },
-      Action::Query(..) | Action::QueryScript { .. } => {
-        self.scrollable.reset_scroll();
+      Action::PrevResultTab => {
+        if self.view == DataPaneView::Results {
+          self.select_prev_result_tab();
+        }
+      },
+      Action::NextResultTab => {
+        if self.view == DataPaneView::Results {
+          self.select_next_result_tab();
+        }
+      },
+      Action::CloseResultTab => {
+        if self.view == DataPaneView::Results {
+          self.close_selected_result_tab();
+        }
       },
       Action::ExportData(_) => {
-        let DataState::HasResults(rows) = &self.data_state else {
+        let rows = if self.should_show_overlay() {
+          None
+        } else {
+          self.tabs.get(self.selected).and_then(|tab| match &tab.state {
+            DataState::HasResults(rows) => Some(rows),
+            _ => None,
+          })
+        };
+        let Some(rows) = rows else {
           self.command_tx.clone().unwrap().send(Action::ExportDataFinished)?;
           return Ok(None);
         };
@@ -653,12 +993,22 @@ impl Component for Data<'_> {
         self.command_tx.clone().unwrap().send(Action::ExportDataFinished)?;
       },
       Action::YankAll => {
-        let DataState::HasResults(rows) = &self.data_state else {
+        if self.should_show_overlay() {
           return Ok(None);
+        }
+        let yanked = {
+          let Some(tab) = self.tabs.get(self.selected) else {
+            return Ok(None);
+          };
+          let DataState::HasResults(rows) = &tab.state else {
+            return Ok(None);
+          };
+          TableForYank::new(rows, app_state).yank()
         };
-        let table_for_yank = TableForYank::new(rows, app_state).yank();
-        self.command_tx.clone().unwrap().send(Action::CopyData(table_for_yank))?;
-        self.scrollable.transition_selection_mode(Some(SelectionMode::Copied));
+        self.command_tx.clone().unwrap().send(Action::CopyData(yanked))?;
+        if let Some(tab) = self.selected_tab_mut() {
+          tab.scrollable.transition_selection_mode(Some(SelectionMode::Copied));
+        }
       },
       _ => {},
     }
@@ -691,55 +1041,75 @@ impl Component for Data<'_> {
       return Ok(());
     }
 
-    let mut block = Block::default().borders(Borders::ALL).border_style(if focused {
-      Style::new().green()
-    } else {
-      Style::new().dim()
-    });
-
+    let extra = self.results_title_extra();
+    let block = Block::default()
+      .borders(Borders::ALL)
+      .border_style(if focused { Style::new().green() } else { Style::new().dim() })
+      .title(self.pane_title_line(&focus_hint, &extra, app_state));
     let inner_area = block.inner(area);
+    f.render_widget(block, area);
 
-    self.explain_max_x_offset = self.explain_width.saturating_sub(inner_area.width);
-    self.explain_max_y_offset = self.explain_height.saturating_sub(inner_area.height);
-    if let Some(ExplainOffsets { y_offset, x_offset }) = self.explain_scroll {
-      self.explain_scroll = Some(ExplainOffsets {
-        y_offset: y_offset.min(self.explain_max_y_offset),
-        x_offset: x_offset.min(self.explain_max_x_offset),
+    let content = if self.tabs.is_empty() {
+      self.tab_strip = None;
+      inner_area
+    } else {
+      let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(1), Constraint::Fill(1)])
+        .split(inner_area);
+      self.tab_strip = Some(chunks[0]);
+      let titles = self.tab_titles();
+      let tabs = Tabs::new(titles)
+        .highlight_style(Style::new().fg(Color::Green).reversed())
+        .select(self.selected.min(self.tabs.len().saturating_sub(1)))
+        .padding(RESULT_TAB_PADDING_LEFT, RESULT_TAB_PADDING_RIGHT)
+        .divider(RESULT_TAB_DIVIDER);
+      f.render_widget(tabs, chunks[0]);
+      chunks[1]
+    };
+
+    if self.should_show_overlay() {
+      self.draw_overlay(f, content, app_state)?;
+    } else if self.tabs.is_empty() {
+      self.draw_blank(f, content)?;
+    } else {
+      self.clamp_explain_offsets(content);
+      self.draw_selected_tab(f, content, app_state)?;
+    }
+
+    Ok(())
+  }
+}
+
+impl<'a> Data<'a> {
+  fn clamp_explain_offsets(&mut self, area: Rect) {
+    let Some(tab) = self.selected_tab_mut() else {
+      return;
+    };
+    tab.explain_max_x_offset = tab.explain_width.saturating_sub(area.width);
+    tab.explain_max_y_offset = tab.explain_height.saturating_sub(area.height);
+    if let Some(ExplainOffsets { y_offset, x_offset }) = tab.explain_scroll {
+      tab.explain_scroll = Some(ExplainOffsets {
+        y_offset: y_offset.min(tab.explain_max_y_offset),
+        x_offset: x_offset.min(tab.explain_max_x_offset),
       });
     }
+  }
 
-    if let DataState::HasResults(Rows { rows, .. }) = &self.data_state {
-      let (x, y) = self.scrollable.get_cell_offsets();
-      let row = &rows[y];
-      let extra = match self.scrollable.get_selection_mode() {
-        Some(SelectionMode::Row) => {
-          format!(" (row {} of {})", y.saturating_add(1), rows.len())
-        },
-        Some(SelectionMode::Cell) => {
-          let cell = row
-            .get(x)
-            .map(|c| Self::preview_text(c, TITLE_CELL_PREVIEW_MAX_CHARS))
-            .unwrap_or_default();
-          format!(" (row {} of {}) - {} ", y.saturating_add(1), rows.len(), cell)
-        },
-        Some(SelectionMode::Copied) => format!(" ({} rows) - copied! ", rows.len()),
-        _ => format!(" ({} rows)", rows.len()),
-      };
-      block = block.title(self.pane_title_line(&focus_hint, &extra, app_state));
-    } else {
-      let extra = match self.scrollable.get_selection_mode() {
-        Some(SelectionMode::Copied) => " - copied! ",
-        _ => "",
-      };
-      block = block.title(self.pane_title_line(&focus_hint, extra, app_state));
-    }
+  fn draw_blank(&self, f: &mut Frame<'_>, area: Rect) -> Result<()> {
+    f.render_widget(
+      Paragraph::new("Run a statement to see rows.")
+        .style(Style::new().dim())
+        .wrap(Wrap { trim: false }),
+      area,
+    );
+    Ok(())
+  }
 
-    match &self.data_state {
+  fn draw_overlay(&self, f: &mut Frame<'_>, area: Rect, app_state: &AppState) -> Result<()> {
+    match &self.overlay {
       DataState::NoResults => {
-        f.render_widget(
-          Paragraph::new("No results.").wrap(Wrap { trim: false }).block(block),
-          area,
-        );
+        f.render_widget(Paragraph::new("No results.").wrap(Wrap { trim: false }), area);
       },
       DataState::StatementCompleted(statement) => {
         f.render_widget(
@@ -747,73 +1117,93 @@ impl Component for Data<'_> {
             "{} statement completed",
             statement_type_string(Some(statement.clone()))
           ))
-          .wrap(Wrap { trim: false })
-          .block(block),
+          .wrap(Wrap { trim: false }),
           area,
         );
       },
       DataState::RowsAffected(n) => {
         f.render_widget(
           Paragraph::new(format!("{} row{} affected", n, if *n == 1_u64 { "" } else { "s" }))
-            .wrap(Wrap { trim: false })
-            .block(block),
+            .wrap(Wrap { trim: false }),
           area,
         );
       },
       DataState::Blank => {
+        self.draw_blank(f, area)?;
+      },
+      DataState::Explain(_) | DataState::HasResults(_) => {},
+      DataState::Error(e) => {
         f.render_widget(
-          Paragraph::new("Run a statement to see rows.")
-            .style(Style::new().dim())
-            .wrap(Wrap { trim: false })
-            .block(block),
+          Paragraph::new(error_text(e))
+            .style(Style::default().fg(Color::Red))
+            .wrap(Wrap { trim: true }),
           area,
         );
       },
+      DataState::Loading => {
+        let copy = match app_state.script_progress {
+          Some((current, total)) => format!("Running {current}/{total}…"),
+          None => "Loading…".to_owned(),
+        };
+        f.render_widget(
+          Paragraph::new(Text::from(copy).fg(Color::Green)).wrap(Wrap { trim: false }),
+          area,
+        );
+      },
+      DataState::Cancelled => {
+        f.render_widget(
+          Paragraph::new(Text::from("Query cancelled.").fg(Color::Yellow))
+            .wrap(Wrap { trim: false }),
+          area,
+        );
+      },
+    }
+    Ok(())
+  }
+
+  fn draw_selected_tab(
+    &mut self,
+    f: &mut Frame<'_>,
+    area: Rect,
+    app_state: &AppState,
+  ) -> Result<()> {
+    let Some(tab) = self.tabs.get_mut(self.selected) else {
+      return self.draw_blank(f, area);
+    };
+    match &tab.state {
+      DataState::NoResults => {
+        f.render_widget(Paragraph::new("No results.").wrap(Wrap { trim: false }), area);
+      },
       DataState::Explain(text) => {
-        let mut paragraph = Paragraph::new(text.clone()).block(block);
-        if let Some(offsets) = self.explain_scroll.clone() {
+        let mut paragraph = Paragraph::new(text.clone());
+        if let Some(offsets) = tab.explain_scroll.clone() {
           paragraph = paragraph.scroll((offsets.y_offset, offsets.x_offset));
           f.render_widget(paragraph, area);
           let vertical_scrollbar =
             Scrollbar::new(ScrollbarOrientation::VerticalRight).symbols(scrollbar::VERTICAL);
-          let mut vertical_scrollbar_state =
-            ScrollbarState::new(self.explain_max_y_offset as usize)
-              .position(offsets.y_offset as usize);
+          let mut vertical_scrollbar_state = ScrollbarState::new(tab.explain_max_y_offset as usize)
+            .position(offsets.y_offset as usize);
           let horizontal_scrollbar = Scrollbar::new(ScrollbarOrientation::HorizontalBottom)
             .symbols(scrollbar::HORIZONTAL)
             .thumb_symbol("▀");
           let mut horizontal_scrollbar_state =
-            ScrollbarState::new(self.explain_max_x_offset as usize)
+            ScrollbarState::new(tab.explain_max_x_offset as usize)
               .position(offsets.x_offset as usize);
-          match (self.explain_max_x_offset, self.explain_max_y_offset) {
+          match (tab.explain_max_x_offset, tab.explain_max_y_offset) {
             (0, 0) => {},
-            (0, y) => {
-              f.render_stateful_widget(
-                vertical_scrollbar,
-                area.inner(Margin { vertical: 1, horizontal: 0 }),
-                &mut vertical_scrollbar_state,
-              );
+            (0, _) => {
+              f.render_stateful_widget(vertical_scrollbar, area, &mut vertical_scrollbar_state);
             },
-            (x, 0) => {
-              f.render_stateful_widget(
-                horizontal_scrollbar,
-                area.inner(Margin { vertical: 0, horizontal: 1 }),
-                &mut horizontal_scrollbar_state,
-              );
+            (_, 0) => {
+              f.render_stateful_widget(horizontal_scrollbar, area, &mut horizontal_scrollbar_state);
             },
-            (x, y) => {
-              f.render_stateful_widget(
-                vertical_scrollbar,
-                area.inner(Margin { vertical: 1, horizontal: 0 }),
-                &mut vertical_scrollbar_state,
-              );
-              f.render_stateful_widget(
-                horizontal_scrollbar,
-                area.inner(Margin { vertical: 0, horizontal: 1 }),
-                &mut horizontal_scrollbar_state,
-              );
+            (_, _) => {
+              f.render_stateful_widget(vertical_scrollbar, area, &mut vertical_scrollbar_state);
+              f.render_stateful_widget(horizontal_scrollbar, area, &mut horizontal_scrollbar_state);
             },
           };
+        } else {
+          f.render_widget(paragraph, area);
         }
       },
       DataState::HasResults(rows) => {
@@ -827,44 +1217,20 @@ impl Component for Data<'_> {
             header.map(|h| h.type_name.clone()).unwrap_or_else(|| "unknown".to_owned());
           let value = rows.rows.first().and_then(|row| row.first()).cloned().unwrap_or_default();
           let paragraph_text = format!("{column_name}\n{column_type}\n\n{value}");
-          f.render_widget(
-            Paragraph::new(paragraph_text).wrap(Wrap { trim: false }).block(block),
-            area,
-          );
+          f.render_widget(Paragraph::new(paragraph_text).wrap(Wrap { trim: false }), area);
         } else {
-          self.scrollable.block(block);
-          self.scrollable.draw(f, area, app_state)?;
+          tab.scrollable.draw(f, area, app_state)?;
         }
       },
-      DataState::Error(e) => {
+      _ => {
         f.render_widget(
-          Paragraph::new(error_text(e))
-            .style(Style::default().fg(Color::Red))
-            .wrap(Wrap { trim: true })
-            .block(block),
-          area,
-        );
-      },
-      DataState::Loading => {
-        let copy = match app_state.script_progress {
-          Some((current, total)) => format!("Running {current}/{total}…"),
-          None => "Loading…".to_owned(),
-        };
-        f.render_widget(
-          Paragraph::new(Text::from(copy).fg(Color::Green)).wrap(Wrap { trim: false }).block(block),
-          area,
-        );
-      },
-      DataState::Cancelled => {
-        f.render_widget(
-          Paragraph::new(Text::from("Query cancelled.").fg(Color::Yellow))
-            .wrap(Wrap { trim: false })
-            .block(block),
+          Paragraph::new("Run a statement to see rows.")
+            .style(Style::new().dim())
+            .wrap(Wrap { trim: false }),
           area,
         );
       },
     }
-
     Ok(())
   }
 }
@@ -1183,7 +1549,7 @@ mod tests {
   fn script_progress_appears_in_the_output_title() {
     let mut data = Data::new();
     data.view = DataPaneView::Output;
-    data.data_state = DataState::Loading;
+    data.set_loading();
     let mut state = app_state_with_focus(Focus::Data);
     state.script_progress = Some((2, 5));
     let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(60, 8)).unwrap();
@@ -1191,5 +1557,234 @@ mod tests {
     let rendered: String =
       terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect();
     assert!(rendered.contains("2/5"), "script progress missing: {rendered}");
+  }
+
+  fn sample_grid(value: &str) -> Rows {
+    Rows {
+      headers: vec![
+        Header { name: "n".into(), type_name: "int".into() },
+        Header { name: "v".into(), type_name: "text".into() },
+      ],
+      rows: vec![vec!["1".into(), value.into()]],
+      rows_affected: None,
+    }
+  }
+
+  fn find_label_column(buf: &ratatui::buffer::Buffer, row: u16, label: &str) -> u16 {
+    let width = buf.area.width;
+    let needle: Vec<String> = label.chars().map(|c| c.to_string()).collect();
+    let max_start = width.saturating_sub(needle.len() as u16);
+    for start in 0..=max_start {
+      if needle.iter().enumerate().all(|(i, ch)| {
+        buf.cell(Position::new(start + i as u16, row)).is_some_and(|cell| cell.symbol() == ch)
+      }) {
+        return start;
+      }
+    }
+    let rendered: String = (0..width).map(|x| buf[(x, row)].symbol()).collect();
+    panic!("label {label:?} not found in row {row}: {rendered}");
+  }
+
+  fn mouse_up(column: u16, row: u16) -> crossterm::event::MouseEvent {
+    crossterm::event::MouseEvent {
+      kind: MouseEventKind::Up(crossterm::event::MouseButton::Left),
+      column,
+      row,
+      modifiers: crossterm::event::KeyModifiers::NONE,
+    }
+  }
+
+  #[test]
+  fn two_selects_append_tabs_and_select_the_latest() {
+    let mut data = Data::new();
+    data.set_data_state(Some(Ok(sample_grid("one"))), None);
+    data.set_data_state(Some(Ok(sample_grid("two"))), None);
+    assert_eq!(data.result_tab_count(), 2);
+    assert_eq!(data.selected, 1);
+    assert_eq!(data.tabs[0].label, "Result 1");
+    assert_eq!(data.tabs[1].label, "Result 2");
+    match &data.tabs[1].state {
+      DataState::HasResults(rows) => assert_eq!(rows.rows[0][1], "two"),
+      _ => panic!("expected HasResults"),
+    }
+  }
+
+  #[test]
+  fn dml_and_error_after_select_leave_the_grid() {
+    let mut data = Data::new();
+    data.set_data_state(Some(Ok(sample_grid("keep"))), None);
+    data.set_data_state(
+      Some(Ok(Rows { headers: vec![], rows: vec![], rows_affected: Some(3) })),
+      None,
+    );
+    assert_eq!(data.result_tab_count(), 1);
+    match &data.tabs[0].state {
+      DataState::HasResults(rows) => assert_eq!(rows.rows[0][1], "keep"),
+      _ => panic!("expected HasResults"),
+    }
+
+    data.set_data_state(Some(Err(eyre::eyre!("boom"))), None);
+    assert_eq!(data.result_tab_count(), 1);
+    assert!(matches!(data.overlay, DataState::Error(_)));
+  }
+
+  #[test]
+  fn zero_row_select_is_a_result_tab() {
+    let mut data = Data::new();
+    data
+      .set_data_state(Some(Ok(Rows { headers: vec![], rows: vec![], rows_affected: None })), None);
+    assert_eq!(data.result_tab_count(), 1);
+    assert!(matches!(data.tabs[0].state, DataState::NoResults));
+    let state = app_state_with_focus(Focus::Data);
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(60, 8)).unwrap();
+    terminal.draw(|frame| data.draw(frame, frame.area(), &state).unwrap()).unwrap();
+    let rendered: String =
+      terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect();
+    assert!(rendered.contains("No results."));
+    assert!(rendered.contains("Result 1"));
+  }
+
+  #[test]
+  fn result_tab_keys_wrap_and_close_selects_neighbor() {
+    let mut data = Data::new();
+    let state = app_state_with_focus(Focus::Data);
+    data.set_data_state(Some(Ok(sample_grid("a"))), None);
+    data.set_data_state(Some(Ok(sample_grid("b"))), None);
+    data.set_data_state(Some(Ok(sample_grid("c"))), None);
+    assert_eq!(data.selected, 2);
+
+    data.update(Action::PrevResultTab, &state).unwrap();
+    assert_eq!(data.selected, 1);
+    data.update(Action::PrevResultTab, &state).unwrap();
+    assert_eq!(data.selected, 0);
+    data.update(Action::PrevResultTab, &state).unwrap();
+    assert_eq!(data.selected, 2, "prev should wrap");
+    data.update(Action::NextResultTab, &state).unwrap();
+    assert_eq!(data.selected, 0, "next should wrap");
+
+    data.update(Action::NextResultTab, &state).unwrap();
+    assert_eq!(data.selected, 1);
+    data.update(Action::CloseResultTab, &state).unwrap();
+    assert_eq!(data.result_tab_count(), 2);
+    assert_eq!(data.selected, 1, "close selects the right neighbor");
+    assert_eq!(data.tabs[0].label, "Result 1");
+    assert_eq!(data.tabs[1].label, "Result 3");
+
+    data.update(Action::CloseResultTab, &state).unwrap();
+    assert_eq!(data.selected, 0, "close last remaining on the right selects left");
+    data.update(Action::CloseResultTab, &state).unwrap();
+    assert_eq!(data.result_tab_count(), 0);
+  }
+
+  #[test]
+  fn clicking_a_result_tab_selects_it() {
+    let mut data = Data::new();
+    data.set_data_state(Some(Ok(sample_grid("one"))), None);
+    data.set_data_state(Some(Ok(sample_grid("two"))), None);
+    let state = app_state_with_focus(Focus::Data);
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 12)).unwrap();
+    terminal.draw(|frame| data.draw(frame, frame.area(), &state).unwrap()).unwrap();
+    let strip = data.tab_strip.expect("tab strip after draw");
+    let column = find_label_column(terminal.backend().buffer(), strip.y, "Result 1");
+    data.handle_mouse_events(mouse_up(column, strip.y), &state).unwrap();
+    assert_eq!(data.selected, 0);
+  }
+
+  #[test]
+  fn yank_uses_the_selected_tab() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut data = Data::new();
+    data.register_action_handler(tx).unwrap();
+    let mut state = app_state_with_focus(Focus::Data);
+    state.history.push(crate::app::HistoryEntry {
+      query_lines: vec!["select 1".into()],
+      timestamp: chrono::Local::now(),
+    });
+    data.set_data_state(Some(Ok(sample_grid("one"))), None);
+    data.set_data_state(Some(Ok(sample_grid("two"))), None);
+    data.select_result_tab(0);
+    data.update(Action::YankAll, &state).unwrap();
+    let Action::CopyData(yanked) = rx.try_recv().unwrap() else {
+      panic!("expected CopyData");
+    };
+    assert!(yanked.contains("one"), "{yanked}");
+    assert!(!yanked.contains("two"), "{yanked}");
+  }
+
+  #[test]
+  fn result_tab_at_uses_click_column_not_order() {
+    let titles = ["Result 1", "Result 2", "Result 3"];
+    let area = Rect::new(10, 2, 40, 1);
+    assert_eq!(result_tab_at(area, &titles, 11), Some(0));
+    assert_eq!(result_tab_at(area, &titles, 20), Some(1));
+    assert_eq!(result_tab_at(area, &titles, 30), Some(2));
+    assert_eq!(result_tab_at(area, &titles, 9), None);
+    assert_eq!(result_tab_at(area, &titles, 50), None);
+  }
+
+  #[test]
+  fn result_tab_label_collapses_whitespace_and_strips_angle_brackets() {
+    assert_eq!(format_result_tab_label("  SELECT   *\n  FROM <t>  ", 1), "SELECT * FROM t");
+    assert_eq!(format_result_tab_label("SELECT 1", 1), "SELECT 1");
+    assert_eq!(format_result_tab_label("   \n  <>  ", 3), "Result 3");
+    assert_eq!(format_result_tab_label("", 1), "Result 1");
+  }
+
+  #[test]
+  fn result_tab_label_truncates_to_24_columns() {
+    let label = format_result_tab_label("SELECT a_very_long_column_name FROM t", 1);
+    assert_eq!(label, "SELECT a_very_long_colu…");
+    assert_eq!(UnicodeWidthStr::width(label.as_str()), RESULT_TAB_LABEL_MAX_COLS);
+  }
+
+  #[test]
+  fn eleventh_append_drops_oldest_and_selects_newest() {
+    let mut data = Data::new();
+    for i in 1..=11 {
+      data.set_tab_sql(Some(&format!("SELECT {i}")));
+      assert!(
+        data.set_data_state(Some(Ok(sample_grid(&i.to_string()))), None),
+        "append {i} should add a tab"
+      );
+    }
+    assert_eq!(data.result_tab_count(), 10);
+    assert_eq!(data.tabs[0].label, "SELECT 2");
+    assert_eq!(data.tabs[9].label, "SELECT 11");
+    assert_eq!(data.selected, 9);
+    match &data.tabs[9].state {
+      DataState::HasResults(rows) => assert_eq!(rows.rows[0][1], "11"),
+      _ => panic!("expected HasResults"),
+    }
+    match &data.tabs[0].state {
+      DataState::HasResults(rows) => assert_eq!(rows.rows[0][1], "2"),
+      _ => panic!("expected oldest remaining to be SELECT 2"),
+    }
+  }
+
+  #[test]
+  fn unused_tab_sql_does_not_leak_onto_the_next_grid() {
+    let mut data = Data::new();
+    data.set_tab_sql(Some("INSERT INTO t VALUES (1)"));
+    assert!(!data.set_data_state(
+      Some(Ok(Rows { headers: vec![], rows: vec![], rows_affected: Some(1) })),
+      None,
+    ));
+    assert!(data.set_data_state(Some(Ok(sample_grid("after"))), None));
+    assert_eq!(data.tabs[0].label, "Result 1");
+  }
+
+  #[test]
+  fn zero_row_select_with_sql_is_still_a_tab() {
+    let mut data = Data::new();
+    data.set_tab_sql(Some("SELECT 1 WHERE false"));
+    assert!(
+      data.set_data_state(
+        Some(Ok(Rows { headers: vec![], rows: vec![], rows_affected: None })),
+        None,
+      )
+    );
+    assert_eq!(data.result_tab_count(), 1);
+    assert_eq!(data.tabs[0].label, "SELECT 1 WHERE false");
+    assert!(matches!(data.tabs[0].state, DataState::NoResults));
   }
 }
