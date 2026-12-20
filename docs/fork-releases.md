@@ -13,6 +13,8 @@ Upstream `make release` (in the `Makefile`) is built for `achristmascarl/rainfro
 
 A tag like `v0.4.8` on this origin would look like an upstream release and can fire that workflow if fork secrets exist. Do not use `make release` here. Do not `cargo publish`.
 
+PR CI (`.github/workflows/ci.yml`) is the quality bar only: Rustfmt, Clippy, and Test Suite on ubuntu-24.04 (`make ci`). It is not upstream's Docker / Windows / macOS / musl / android / ish matrix. `make ci-signoff` posts a `local-ci` commit status after a local pass. Merging `upstream/main` will likely conflict on `ci.yml`; keep the fork jobs.
+
 ## Version numbers
 
 | Kind | Example | Meaning |

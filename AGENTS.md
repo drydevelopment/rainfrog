@@ -13,6 +13,12 @@ This is the **drydevelopment** fork of [achristmascarl/rainfrog](https://github.
 ## Commands
 
 ```sh
+make ci
+```
+
+That is fmt, clippy `-D warnings`, and `cargo test --workspace --all-features` (same as GitHub Actions). `make ci-signoff` runs `make ci` then posts a `local-ci` commit status on drydevelopment/rainfrog.
+
+```sh
 cargo fmt --all --check
 cargo clippy --all-targets --all-features --workspace -- -D warnings
 cargo test --workspace --all-features
