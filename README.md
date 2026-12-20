@@ -471,11 +471,20 @@ focus where it should no longer apply.
 
 <!-- TOC --><a name="nb-for-mac-users"></a>
 #### n.b. for mac users
-on mac, for VS Code, terminal, kitty, and others, a setting for
-"use option as meta key" needs to be turned
-on for Alt/Opt keybindings to work. (In VS Code, it's
-`"terminal.integrated.macOptionIsMeta": true` in the settings; in
-kitty, it's `macos_option_as_alt yes` in the config.)
+rainfrog requests kitty CSI-u so Option/Alt chords are one event in iTerm 3.5+,
+kitty, WezTerm, and Alacritty. It also remaps US Option+digit glyphs
+(`¡™£¢∞`) to Alt+1–5 and coalesces Esc+key when the terminal sends Option as
+meta.
+
+iTerm **Settings → Keys → Navigation Shortcuts → Shortcut to choose a split
+pane** must not be Option. Option+number is iTerm pane switching, so `Alt+1`–`5`
+never reach rainfrog (and can jump you into another split). Set that to **No
+shortcut**. `Cmd+[` / `Cmd+]` and `Cmd+Option+arrows` still move iTerm panes.
+
+For terminals that still need option-as-meta: VS Code
+`"terminal.integrated.macOptionIsMeta": true`; kitty `macos_option_as_alt yes`;
+iTerm Left Option Key = Esc+. Right Option can stay Normal for special
+characters.
 
 <!-- TOC --><a name="general"></a>
 #### general
@@ -483,11 +492,11 @@ kitty, it's `macos_option_as_alt yes` in the config.)
 | keybinding                   | description                     |
 | ---------------------------- | ------------------------------- |
 | `Ctrl+c`                     | quit program                    |
-| `Alt+1`, `Ctrl+k`            | change focus to menu            |
-| `Alt+2`, `Ctrl+j`            | change focus to query editor    |
-| `Alt+3`, `Ctrl+h`            | change focus to results         |
-| `Alt+4`, `Ctrl+g`            | change focus to query history   |
-| `Alt+5`, `Ctrl+m`            | change focus to query favorites |
+| `Alt+1`                      | change focus to menu            |
+| `Alt+2`                      | change focus to query editor    |
+| `Alt+3`                      | change focus to results         |
+| `Alt+4`                      | change focus to query history   |
+| `Alt+5`                      | change focus to query favorites |
 | `Tab`                        | cycle focus forwards            |
 | `Shift+Tab`                  | cycle focus backwards           |
 | `Alt+-`                      | decrease focused section size   |
@@ -525,10 +534,10 @@ Vim keybindings in rainfrog can be found at [vim.rs](./src/vim.rs).
 
 | Keybinding        | Description                            |
 | ----------------- | -------------------------------------- |
-| `Alt+Enter`, `F5` | Run the statement under the caret      |
-| `F9`, `Alt+Shift+Enter` | Run every statement in the buffer |
+| `F5`, `Ctrl+Enter` | Run the statement under the caret      |
+| `F9`              | Run every statement in the buffer      |
 | `?`, `F1`         | Help overlay for the focused pane      |
-| `Alt+e`, `F6`     | Edit query in external editor          |
+| `F6`              | Edit query in external editor          |
 | `F7`              | Bypass parser to execute query (cannot rollback, no validation) |
 | `F8`              | Format the query editor buffer         |
 | `Ctrl+Space`      | Show SQL, schema, buffer, or path completions |

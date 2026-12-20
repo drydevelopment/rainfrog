@@ -1,5 +1,8 @@
 name: CI # Continuous Integration
 
+# Fork quality bar only (fmt, clippy -D warnings, cargo test --workspace --all-features).
+# Upstream also runs Docker, Windows, macOS, musl, android, and ish; this fork does not.
+
 on:
   push:
     branches:
@@ -11,168 +14,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
-    name: Test Suite (${{ matrix.os-name }})
-    runs-on: ${{ matrix.os }}
-    env:
-      CARGO_TARGET_I586_UNKNOWN_LINUX_MUSL_RUSTFLAGS: -C target-feature=+sse2
-
-    strategy:
-      matrix:
-        include:
-          - os: macos-latest
-            os-name: mac
-            features: --features default
-          - os: ubuntu-latest
-            os-name: ubuntu
-            features: --features default
-          - os: windows-latest
-            os-name: windows
-            features: --features default
-          - os: ubuntu-latest
-            os-name: android
-            target: aarch64-linux-android
-            features: --features oracle --no-default-features
-          - os: ubuntu-latest
-            os-name: ish
-            target: i686-unknown-linux-musl
-            features: --features arboard,oracle --no-default-features
-          - os: ubuntu-latest
-            os-name: aarch64-musl
-            target: aarch64-unknown-linux-musl
-            features: --features arboard,oracle --no-default-features
-          - os: ubuntu-latest
-            os-name: x86_64-musl
-            target: x86_64-unknown-linux-musl
-            features: --features arboard,oracle --no-default-features
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.89
-          targets: ${{ matrix.target }}
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: ${{ matrix.os-name }}
-      # rust-cache can leave unpacked DuckDB directories without their completion marker.
-      # Remove this workaround when libduckdb-sys ships duckdb/duckdb-rs#936.
-      - name: Remove incomplete DuckDB sources
-        if: ${{ matrix.target == null }}
-        shell: bash
-        run: |
-          for dir in target/duckdb-sources/*; do
-            if [[ -d "$dir" && ! -f "$dir/.complete" ]]; then
-              rm -rf -- "$dir"
-            fi
-          done
-      - name: Run tests (cross)
-        if: ${{ matrix.target != null }}
-        uses: houseabsolute/actions-rust-cross@v0
-        env:
-          RUSTFLAGS: ${{ matrix.cross-rustflags }}
-        with:
-          toolchain: 1.89
-          command: test
-          target: ${{ matrix.target }}
-          args: "${{ matrix.features }} --workspace"
-          cross-version: 51f46f296253d8122c927c5bb933e3c4f27cc317
-      - name: Run tests (default)
-        if: ${{ matrix.target == null }}
-        run: cargo test ${{ matrix.features }} --workspace
-
-  docker:
-    name: Test Docker
-    runs-on: ubuntu-latest
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-      - name: Set up Docker CLI
-        uses: docker/setup-buildx-action@v3
-      - name: Build Docker image
-        uses: docker/build-push-action@v5
-        with:
-          push: false
-          context: .
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
-          tags: rainfrog_test
-          outputs: type=docker
-      - name: init db for docker test
-        run: |
-          make ci-db-up
-          sleep 25 # wait for db container
-      - name: docker run sqlite
-        run: |
-          docker run -dit --name rainfrog_test_sqlite \
-            --add-host host.docker.internal:host-gateway \
-            -v /home/runner/work/rainfrog/rainfrog/dev/rainfrog.sqlite3:/rainfrog.sqlite3 \
-            rainfrog_test \
-            rainfrog --url sqlite:///rainfrog.sqlite3
-          sleep 5  # wait for container
-      - name: check sqlite container status
-        run: |
-          container_status=$(docker ps -f name=rainfrog_test_sqlite --format "{{.Status}}")
-          if [[ "$container_status" == "Up"* ]]; then
-            echo "container started"
-          else
-            echo "container did not start"
-            echo "logs: "
-            docker logs -t rainfrog_test_sqlite
-            exit 1
-          fi
-      - name: docker run postgres
-        run: |
-          docker run -dit --name rainfrog_test_postgres \
-            --add-host host.docker.internal:host-gateway \
-            -e db_driver="postgres" \
-            -e username="root" \
-            -e password="password" \
-            -e hostname="host.docker.internal" \
-            -e db_port="5499" \
-            -e db_name="rainfrog" rainfrog_test
-          sleep 5  # wait for container
-      - name: check postgres container status
-        run: |
-          container_status=$(docker ps -f name=rainfrog_test_postgres --format "{{.Status}}")
-          if [[ "$container_status" == "Up"* ]]; then
-            echo "container started"
-          else
-            echo "container did not start"
-            echo "logs: "
-            docker logs -t rainfrog_test_postgres
-            exit 1
-          fi
-      - name: docker run mysql
-        run: |
-          docker run -dit --name rainfrog_test_mysql \
-            --add-host host.docker.internal:host-gateway \
-            -e db_driver="mysql" \
-            -e username="root" \
-            -e password="password" \
-            -e hostname="host.docker.internal" \
-            -e db_port="3317" \
-            -e db_name="rainfrog" rainfrog_test
-          sleep 5  # wait for container
-      - name: check mysql container status
-        run: |
-          container_status=$(docker ps -f name=rainfrog_test_mysql --format "{{.Status}}")
-          if [[ "$container_status" == "Up"* ]]; then
-            echo "container started"
-          else
-            echo "container did not start"
-            echo "logs: "
-            docker logs -t rainfrog_test_mysql
-            exit 1
-          fi
-
   rustfmt:
     name: Rustfmt
-    runs-on: ubuntu-latest
-    env:
-      CARGO_TARGET_I586_UNKNOWN_LINUX_MUSL_RUSTFLAGS: -C target-feature=+sse2
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -186,9 +30,7 @@ jobs:
 
   clippy:
     name: Clippy
-    runs-on: ubuntu-latest
-    env:
-      CARGO_TARGET_I586_UNKNOWN_LINUX_MUSL_RUSTFLAGS: -C target-feature=+sse2
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -207,3 +49,25 @@ jobs:
           done
       - name: Clippy check
         run: cargo clippy --all-targets --all-features --workspace -- -D warnings
+
+  test:
+    name: Test Suite
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: test
+      - name: Remove incomplete DuckDB sources
+        shell: bash
+        run: |
+          for dir in target/duckdb-sources/*; do
+            if [[ -d "$dir" && ! -f "$dir/.complete" ]]; then
+              rm -rf -- "$dir"
+            fi
+          done
+      - name: Run tests
+        run: cargo test --workspace --all-features

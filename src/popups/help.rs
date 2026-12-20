@@ -183,7 +183,7 @@ mod tests {
     assert!(body.contains("Query editor"));
     assert!(body.contains("Run current"));
     assert!(body.contains("F5"));
-    assert!(body.contains("ALT + ENTER") || body.contains("F5"));
+    assert!(body.contains("CTRL + ENTER"));
     assert!(!body.contains("SubmitEditorQuery"));
     assert!(!body.contains("src/vim.rs"));
     assert!(body.contains("  h j k l"));

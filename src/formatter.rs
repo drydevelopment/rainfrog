@@ -31,7 +31,9 @@ pub fn parse_dialect(raw: &str, driver: Driver) -> Result<sqlformat::Dialect> {
     "postgres" | "postgresql" | "redshift" => Ok(sqlformat::Dialect::PostgreSql),
     "sqlserver" | "mssql" | "tsql" => Ok(sqlformat::Dialect::SQLServer),
     other => {
-      bail!("Unknown formatter dialect '{other}'; use generic, postgres, sqlserver, or leave empty")
+      bail!(
+        "Unknown formatter dialect '{other}'; use generic, postgres, sqlserver, or leave empty"
+      );
     },
   }
 }
@@ -193,7 +195,7 @@ async fn format_via_command(sql: String, cfg: FormatterConfig) -> Result<String>
 async fn format_via_sqruff(_sql: String, _cfg: FormatterConfig, _driver: Driver) -> Result<String> {
   bail!(
     "formatter engine 'sqruff' is not available yet; use engine = \"command\" and command = \"sqruff fix -\", or stay on sqlformat"
-  )
+  );
 }
 
 #[cfg(test)]
