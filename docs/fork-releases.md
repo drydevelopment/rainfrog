@@ -13,6 +13,8 @@ Upstream `make release` (in the `Makefile`) is built for `achristmascarl/rainfro
 
 A tag like `v0.4.8` on this origin would look like an upstream release and can fire that workflow if fork secrets exist. Do not use `make release` here. Do not `cargo publish`. This fork’s `cd.yml` has no cargo-publish or Docker Hub jobs, and `Cargo.toml` sets `publish = false`, so even a matching tag cannot publish the upstream crate name. When this fork has its own crates.io package, that will be a separately named crate.
 
+PR CI (`.github/workflows/ci.yml`) is the quality bar only: Rustfmt, Clippy, and Test Suite on ubuntu-24.04 (`make ci`). It is not upstream's Docker / Windows / macOS / musl / android / ish matrix. `make ci-signoff` posts a `local-ci` commit status after a local pass. Merging `upstream/main` will likely conflict on `ci.yml`; keep the fork jobs.
+
 ## Version numbers
 
 | Kind | Example | Meaning |

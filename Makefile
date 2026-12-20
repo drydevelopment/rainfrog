@@ -12,7 +12,7 @@ version ?= ""
 
 .DEFAULT_GOAL := restart
 
-.PHONY: dev profile restart release fork-release
+.PHONY: dev profile restart release fork-release ci ci-signoff
 dev:
 	cargo run -- -u $(url)
 
@@ -85,6 +85,19 @@ release:
 	git pull
 	git tag "v$(version)" main
 	git push origin "v$(version)"
+
+ci:
+	cargo fmt --all --check
+	cargo clippy --all-targets --all-features --workspace -- -D warnings
+	cargo test --workspace --all-features
+
+ci-signoff: ci
+	@echo "$$(git remote get-url origin)" | grep -q 'drydevelopment/rainfrog' || { echo "origin is not drydevelopment/rainfrog"; exit 1; }
+	gh api repos/drydevelopment/rainfrog/statuses/$$(git rev-parse HEAD) \
+	  --method POST \
+	  -f state=success \
+	  -f context=local-ci \
+	  -f description='fmt + clippy -D warnings + cargo test --workspace --all-features'
 
 fork-release:
 	@if [ -z "$(version)" ]; then echo "version is required, e.g. make fork-release version=0.4.7-dry.1"; exit 1; fi
