@@ -8,6 +8,10 @@ Fork versions are `{upstream}-dry.N` (for example `0.4.7-dry.1`): fork cut `N` o
 
 ## [Unreleased]
 
+### Fixed
+
+- Command formatter that exits without reading stdin now reports the child's exit and stderr instead of `Broken pipe`.
+
 ## [0.4.7-dry.3] - 2026-12-20
 
 Third drydevelopment cut, based on upstream 0.4.7. Query tab clicks, macOS Alt chords, canonical execute keys, and no crates.io publish.

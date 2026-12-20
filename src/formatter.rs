@@ -1,4 +1,4 @@
-use std::{path::PathBuf, process::Stdio, time::Duration};
+use std::{io::ErrorKind, path::PathBuf, process::Stdio, time::Duration};
 
 use color_eyre::eyre::{Result, WrapErr, bail, eyre};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -141,7 +141,14 @@ async fn format_via_command(sql: String, cfg: FormatterConfig) -> Result<String>
   // stdin/stdout/stderr are taken first. Nested select keeps `child` in the
   // timeout/wait arms only (the pipe future does not borrow `child`).
   let write_read = async {
-    stdin.write_all(sql.as_bytes()).await.wrap_err("Failed to write SQL to formatter stdin")?;
+    // A child that exits (or closes stdin) before consuming SQL yields EPIPE.
+    // Treat that as "write finished" and still read stderr + wait(), so the
+    // user sees the formatter's exit and message instead of Broken pipe.
+    match stdin.write_all(sql.as_bytes()).await {
+      Ok(()) => {},
+      Err(err) if err.kind() == ErrorKind::BrokenPipe => {},
+      Err(err) => Err(err).wrap_err("Failed to write SQL to formatter stdin")?,
+    }
     drop(stdin);
     let mut out = Vec::new();
     let mut err = Vec::new();
@@ -364,12 +371,14 @@ mod tests {
   async fn command_engine_reports_nonzero_exit_and_stderr() {
     let dir = tempfile::tempdir().unwrap();
     let command = sh_script(dir.path(), "fail.sh", "printf 'boom\\n' >&2\nexit 2");
-    let err = format_query("select 1".to_string(), command_cfg(command), Driver::Postgres)
-      .await
-      .unwrap_err();
+    // Child never reads stdin. A large write is more likely to hit EPIPE after
+    // exit; still report the child's status and stderr, not Broken pipe.
+    let sql = format!("-- {}\nselect 1", "x".repeat(64 * 1024));
+    let err = format_query(sql, command_cfg(command), Driver::Postgres).await.unwrap_err();
     let message = err.to_string();
     assert!(message.contains("exit"), "{err:#}");
     assert!(message.contains("boom"), "{err:#}");
+    assert!(!message.to_lowercase().contains("broken pipe"), "{err:#}");
   }
 
   #[cfg(unix)]
