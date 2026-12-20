@@ -325,6 +325,7 @@ fn footer_help_parts(
   query_task_running: bool,
   connection_label: &str,
   status: Option<&str>,
+  result_tab_count: usize,
 ) -> (String, Vec<FooterAction>) {
   let left = compose_left(connection_label, status, None);
 
@@ -378,6 +379,17 @@ fn footer_help_parts(
         } else {
           if let Some(hint) = footer_action(config, focus, &Action::ShowDataOutput, "Output") {
             actions.push(hint);
+          }
+          if result_tab_count > 1 {
+            if let Some(hint) = footer_action(config, focus, &Action::PrevResultTab, "Prev") {
+              actions.push(hint);
+            }
+            if let Some(hint) = footer_action(config, focus, &Action::NextResultTab, "Next") {
+              actions.push(hint);
+            }
+            if let Some(hint) = footer_action(config, focus, &Action::CloseResultTab, "Close") {
+              actions.push(hint);
+            }
           }
           actions.push(FooterAction {
             keys: "Y".to_owned(),
@@ -466,7 +478,7 @@ fn footer_help_text(
   status: Option<&str>,
 ) -> String {
   let (left, actions) =
-    footer_help_parts(config, focus, query_task_running, connection_label, status);
+    footer_help_parts(config, focus, query_task_running, connection_label, status, 0);
   compose_footer(&left, &actions)
 }
 
@@ -1378,12 +1390,15 @@ impl App {
     };
     let duration = finished_query_duration(&self.state).map(format_duration);
     let left = compose_left(&self.state.connection_label, status.as_deref(), duration.as_deref());
+    let result_tab_count =
+      if self.state.focus == Focus::Data { self.components.data.result_tab_count() } else { 0 };
     let (_, actions) = footer_help_parts(
       &self.config,
       self.state.focus,
       self.state.query_task_running,
       &self.state.connection_label,
       status.as_deref(),
+      result_tab_count,
     );
     let (show_left, actions, fallback) = fit_footer(&left, actions, area.width as usize);
     let mut spans = Vec::new();
