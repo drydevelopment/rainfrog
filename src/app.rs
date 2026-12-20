@@ -13,6 +13,7 @@ use ratatui::{
 use sqlparser::ast::Statement;
 use strum::IntoEnumIterator;
 use tokio::sync::mpsc::{self};
+use unicode_width::UnicodeWidthStr;
 
 use crate::{
   action::{Action, ExportFormat, MenuItemKind, MenuPreview},
@@ -47,8 +48,49 @@ const MIN_SECTION_PERCENT: u16 = 10;
 const MAX_SECTION_PERCENT: u16 = 90;
 const SECTION_RESIZE_STEP: i16 = 5;
 
+/// Padding and divider passed to the Query/History/Favorites `Tabs` widget.
+const QUERY_TAB_PADDING_LEFT: &str = " ";
+const QUERY_TAB_PADDING_RIGHT: &str = "";
+const QUERY_TAB_DIVIDER: &str = " ";
+const QUERY_TABS: [Focus; 3] = [Focus::Editor, Focus::History, Focus::Favorites];
+
 fn resized_percent(percent: u16, delta: i16) -> u16 {
   (percent as i16 + delta).clamp(MIN_SECTION_PERCENT as i16, MAX_SECTION_PERCENT as i16) as u16
+}
+
+fn query_tab_titles(focus_hint: impl Fn(&Action, &str) -> String) -> [String; 3] {
+  [
+    format!(" 󰤏 Query{}", focus_hint(&Action::FocusEditor, "<alt+2>")),
+    format!("   History{}", focus_hint(&Action::FocusHistory, "<alt+4>")),
+    format!("   Favorites{}", focus_hint(&Action::FocusFavorites, "<alt+5>")),
+  ]
+}
+
+/// Maps a click column to Query/History/Favorites using the same layout as
+/// ratatui `Tabs` with `padding(" ", "")` and `divider(" ")`.
+fn query_tab_at(tabs_area: Rect, titles: &[impl AsRef<str>], column: u16) -> Option<Focus> {
+  if column < tabs_area.left() || column >= tabs_area.right() {
+    return None;
+  }
+  let mut x = tabs_area.left();
+  let last = titles.len().saturating_sub(1);
+  for (i, title) in titles.iter().enumerate() {
+    if x >= tabs_area.right() {
+      break;
+    }
+    let mut width = UnicodeWidthStr::width(QUERY_TAB_PADDING_LEFT)
+      .saturating_add(UnicodeWidthStr::width(title.as_ref()))
+      .saturating_add(UnicodeWidthStr::width(QUERY_TAB_PADDING_RIGHT));
+    if i != last {
+      width = width.saturating_add(UnicodeWidthStr::width(QUERY_TAB_DIVIDER));
+    }
+    let end = x.saturating_add(width as u16).min(tabs_area.right());
+    if column < end {
+      return QUERY_TABS.get(i).copied();
+    }
+    x = end;
+  }
+  None
 }
 
 pub struct HistoryEntry {
@@ -181,12 +223,25 @@ impl FooterAction {
   }
 }
 
-fn footer_action_hints(keybindings: &KeyBindings, focus: Focus, action: &Action) -> Vec<String> {
-  keybindings
-    .hints_for_action(focus, action)
+fn footer_action_hints_preferring(
+  keybindings: &KeyBindings,
+  focus: Focus,
+  action: &Action,
+  preferred: &[&str],
+) -> Vec<String> {
+  let raw = keybindings.hints_for_action(focus, action);
+  let preferred_raw: Vec<&str> = preferred
     .iter()
-    .map(|hint| format_footer_key_hint(hint))
-    .collect()
+    .filter_map(|token| {
+      raw.iter().find(|hint| hint.eq_ignore_ascii_case(token)).map(String::as_str)
+    })
+    .collect();
+  let chosen = if preferred_raw.is_empty() {
+    raw.iter().map(String::as_str).collect::<Vec<_>>()
+  } else {
+    preferred_raw
+  };
+  chosen.into_iter().map(format_footer_key_hint).collect()
 }
 
 fn footer_action(
@@ -195,7 +250,17 @@ fn footer_action(
   action: &Action,
   label: &str,
 ) -> Option<FooterAction> {
-  let hints = footer_action_hints(&config.keybindings, focus, action);
+  footer_action_preferring(config, focus, action, label, &[])
+}
+
+fn footer_action_preferring(
+  config: &Config,
+  focus: Focus,
+  action: &Action,
+  label: &str,
+  preferred: &[&str],
+) -> Option<FooterAction> {
+  let hints = footer_action_hints_preferring(&config.keybindings, focus, action, preferred);
   if hints.is_empty() {
     None
   } else {
@@ -271,21 +336,30 @@ fn footer_help_parts(
   } else {
     match focus {
       Focus::Editor => {
-        let mut execute_hints = vec!["ALT + ENTER".to_owned()];
-        for hint in footer_action_hints(&config.keybindings, focus, &Action::SubmitEditorQuery) {
-          if !execute_hints.contains(&hint) {
-            execute_hints.push(hint);
-          }
+        if let Some(hint) = footer_action_preferring(
+          config,
+          focus,
+          &Action::SubmitEditorQuery,
+          "Current",
+          &["<f5>", "<ctrl+enter>"],
+        ) {
+          actions.push(hint);
         }
-        actions.push(FooterAction { keys: execute_hints.join("|"), label: "Current".to_owned() });
-        if let Some(hint) = footer_action(config, focus, &Action::SubmitEditorBuffer, "Buffer") {
+        if let Some(hint) =
+          footer_action_preferring(config, focus, &Action::SubmitEditorBuffer, "Buffer", &["<f9>"])
+        {
           actions.push(hint);
         }
         if let Some(hint) = footer_action(config, focus, &Action::FormatQuery, "Format") {
           actions.push(hint);
         }
-        if let Some(hint) = footer_action(config, focus, &Action::RequestExternalEditor, "External")
-        {
+        if let Some(hint) = footer_action_preferring(
+          config,
+          focus,
+          &Action::RequestExternalEditor,
+          "External",
+          &["<f6>"],
+        ) {
           actions.push(hint);
         }
       },
@@ -546,6 +620,16 @@ impl App {
       Focus::Favorites => self.set_focus(Focus::Favorites),
       _ => {},
     }
+  }
+
+  fn query_tab_titles(&self) -> [String; 3] {
+    query_tab_titles(|action, preferred_hint| {
+      self
+        .config
+        .keybindings
+        .hint_for_action(self.state.focus, action, preferred_hint)
+        .map_or_else(String::new, |hint| format!(" {}", format_footer_key_hint(&hint)))
+    })
   }
 
   fn resize_focused_section(&mut self, delta: i16) {
@@ -1223,7 +1307,7 @@ impl App {
       .constraints([Constraint::Length(1), Constraint::Fill(1)])
       .split(right_layout[0]);
 
-    if let Some(event) = &self.last_frame_mouse_event
+    if let Some(event) = self.last_frame_mouse_event
       && self.popup.is_none()
       && event.kind != MouseEventKind::Moved
       && !matches!(event.kind, MouseEventKind::Down(_))
@@ -1240,46 +1324,20 @@ impl App {
       } else if tab_content_target.contains(position) {
         self.last_focused_tab();
       } else if tabs_target.contains(position) {
-        match self.state.focus {
-          Focus::Editor => {
-            if matches!(event.kind, MouseEventKind::Up(_)) {
-              self.set_focus(Focus::History);
-            }
-          },
-          Focus::History => {
-            if matches!(event.kind, MouseEventKind::Up(_)) {
-              self.set_focus(Focus::Favorites);
-            }
-          },
-          Focus::Favorites => {
-            if matches!(event.kind, MouseEventKind::Up(_)) {
-              self.set_focus(Focus::Editor);
-            }
-          },
-          Focus::PopUp => {},
-          _ => {
-            self.state.focus = self.last_focused_tab;
-          },
+        if matches!(event.kind, MouseEventKind::Up(_)) {
+          let titles = self.query_tab_titles();
+          if let Some(tab) = query_tab_at(tabs_target, &titles, event.column) {
+            self.set_focus(tab);
+          }
         }
         self.last_frame_mouse_event = None;
       }
     }
-    let focus_hint = |action, preferred_hint| {
-      self
-        .config
-        .keybindings
-        .hint_for_action(self.state.focus, action, preferred_hint)
-        .map_or_else(String::new, |hint| format!(" {}", format_footer_key_hint(&hint)))
-    };
-    let tabs = Tabs::new(vec![
-      format!(" 󰤏 Query{}", focus_hint(&Action::FocusEditor, "<alt+2>")),
-      format!("   History{}", focus_hint(&Action::FocusHistory, "<alt+4>")),
-      format!("   Favorites{}", focus_hint(&Action::FocusFavorites, "<alt+5>")),
-    ])
-    .highlight_style(Style::new().fg(self.state.focus.tab_color()).reversed())
-    .select(self.last_focused_tab.tab_index())
-    .padding(" ", "")
-    .divider(" ");
+    let tabs = Tabs::new(self.query_tab_titles())
+      .highlight_style(Style::new().fg(self.state.focus.tab_color()).reversed())
+      .select(self.last_focused_tab.tab_index())
+      .padding(QUERY_TAB_PADDING_LEFT, QUERY_TAB_PADDING_RIGHT)
+      .divider(QUERY_TAB_DIVIDER);
 
     let state = &self.state;
 
@@ -1606,8 +1664,13 @@ mod tests {
     assert!(text.contains("Current"));
     assert!(text.contains("F5"));
     assert!(!text.contains("f5"));
-    assert!(text.contains("ALT + ENTER"));
-    assert!(!text.contains("alt + enter"));
+    assert!(text.contains("CTRL + ENTER"));
+    assert!(!text.contains("ctrl + enter"));
+    assert!(!text.contains("ALT + ENTER"));
+    assert!(text.contains("F9"));
+    assert!(!text.contains("ALT + SHIFT + ENTER"));
+    assert!(text.contains("F6"));
+    assert!(!text.contains("ALT + E"));
     assert!(text.contains("Buffer"));
     assert!(text.contains("Help"));
     let abort = footer_help_text(&config, Focus::Editor, true, "", Some("NORMAL"));
@@ -1624,6 +1687,7 @@ mod tests {
   fn format_footer_key_hint_uppercases_named_keys() {
     assert_eq!(format_footer_key_hint("<f5>"), "F5");
     assert_eq!(format_footer_key_hint("<alt+enter>"), "ALT + ENTER");
+    assert_eq!(format_footer_key_hint("<ctrl+enter>"), "CTRL + ENTER");
     assert_eq!(format_footer_key_hint("<ctrl+c>"), "CTRL + C");
     assert_eq!(format_footer_key_hint("<shift+tab>"), "SHIFT + TAB");
     assert_eq!(format_footer_key_hint("?"), "?");
@@ -1646,6 +1710,7 @@ mod tests {
         "<Alt-q>" = ""
         "z" = "AbortQuery"
         "<F5>" = ""
+        "<Ctrl-enter>" = ""
         "<Alt-enter>" = "SubmitEditorQuery"
         "x" = "SubmitEditorQuery"
         "<Alt-e>" = ""
@@ -1700,5 +1765,100 @@ mod tests {
     let footer_y = 41;
     let colors: std::collections::HashSet<_> = (0..100).map(|x| buf[(x, footer_y)].fg).collect();
     assert!(colors.len() > 1, "footer should style keys and labels separately");
+  }
+
+  fn find_label_column(buf: &ratatui::buffer::Buffer, row: u16, label: &str) -> u16 {
+    let width = buf.area.width;
+    let needle: Vec<String> = label.chars().map(|c| c.to_string()).collect();
+    let max_start = width.saturating_sub(needle.len() as u16);
+    for start in 0..=max_start {
+      if needle.iter().enumerate().all(|(i, ch)| {
+        buf.cell(Position::new(start + i as u16, row)).is_some_and(|cell| cell.symbol() == ch)
+      }) {
+        return start;
+      }
+    }
+    let rendered: String = (0..width).map(|x| buf[(x, row)].symbol()).collect();
+    panic!("label {label:?} not found in row {row}: {rendered}");
+  }
+
+  fn mouse_up(column: u16, row: u16) -> MouseEvent {
+    MouseEvent {
+      kind: MouseEventKind::Up(crossterm::event::MouseButton::Left),
+      column,
+      row,
+      modifiers: crossterm::event::KeyModifiers::NONE,
+    }
+  }
+
+  #[test]
+  fn query_tab_at_uses_click_column_not_cycle_order() {
+    let titles = ["Query", "History", "Favorites"];
+    let area = Rect::new(10, 2, 40, 1);
+    // " Query  History  Favorites" starting at column 10.
+    assert_eq!(query_tab_at(area, &titles, 11), Some(Focus::Editor));
+    assert_eq!(query_tab_at(area, &titles, 18), Some(Focus::History));
+    assert_eq!(query_tab_at(area, &titles, 28), Some(Focus::Favorites));
+    assert_eq!(query_tab_at(area, &titles, 9), None);
+    assert_eq!(query_tab_at(area, &titles, 50), None);
+  }
+
+  #[test]
+  fn query_tab_at_matches_rendered_tab_labels() {
+    use ratatui::{buffer::Buffer, widgets::Widget};
+
+    let titles = ["Query", "History", "Favorites"];
+    let area = Rect::new(5, 0, 50, 1);
+    let mut buf = Buffer::empty(area);
+    Tabs::new(titles)
+      .padding(QUERY_TAB_PADDING_LEFT, QUERY_TAB_PADDING_RIGHT)
+      .divider(QUERY_TAB_DIVIDER)
+      .render(area, &mut buf);
+    assert_eq!(
+      query_tab_at(area, &titles, find_label_column(&buf, 0, "Query")),
+      Some(Focus::Editor)
+    );
+    assert_eq!(
+      query_tab_at(area, &titles, find_label_column(&buf, 0, "History")),
+      Some(Focus::History)
+    );
+    assert_eq!(
+      query_tab_at(area, &titles, find_label_column(&buf, 0, "Favorites")),
+      Some(Focus::Favorites)
+    );
+  }
+
+  #[test]
+  fn clicking_query_tabs_focuses_the_clicked_tab() {
+    use ratatui::{Terminal, backend::TestBackend};
+
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut app = test_app(Focus::Editor);
+    app.config = toml::from_str(default_config_contents()).unwrap();
+    let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+    terminal.draw(|f| app.draw_layout(f, tx.clone()).unwrap()).unwrap();
+    assert_eq!(app.state.focus, Focus::Editor);
+
+    let click = |app: &mut App, terminal: &mut Terminal<TestBackend>, label: &str| {
+      let column = find_label_column(terminal.backend().buffer(), 0, label);
+      app.last_frame_mouse_event = Some(mouse_up(column, 0));
+      terminal.draw(|f| app.draw_layout(f, tx.clone()).unwrap()).unwrap();
+    };
+
+    click(&mut app, &mut terminal, "Favorites");
+    assert_eq!(app.state.focus, Focus::Favorites, "Query -> Favorites should not cycle");
+
+    click(&mut app, &mut terminal, "Query");
+    assert_eq!(app.state.focus, Focus::Editor, "Favorites -> Query should not cycle");
+
+    click(&mut app, &mut terminal, "History");
+    assert_eq!(app.state.focus, Focus::History);
+
+    click(&mut app, &mut terminal, "Query");
+    assert_eq!(app.state.focus, Focus::Editor, "clicking Query while on Query stays");
+
+    app.set_focus(Focus::Data);
+    click(&mut app, &mut terminal, "Favorites");
+    assert_eq!(app.state.focus, Focus::Favorites);
   }
 }
