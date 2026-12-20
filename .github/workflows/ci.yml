@@ -18,6 +18,7 @@ jobs:
       CARGO_TARGET_I586_UNKNOWN_LINUX_MUSL_RUSTFLAGS: -C target-feature=+sse2
 
     strategy:
+      fail-fast: false
       matrix:
         include:
           - os: macos-latest
