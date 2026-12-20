@@ -31,7 +31,9 @@ pub fn parse_dialect(raw: &str, driver: Driver) -> Result<sqlformat::Dialect> {
     "postgres" | "postgresql" | "redshift" => Ok(sqlformat::Dialect::PostgreSql),
     "sqlserver" | "mssql" | "tsql" => Ok(sqlformat::Dialect::SQLServer),
     other => {
-      bail!("Unknown formatter dialect '{other}'; use generic, postgres, sqlserver, or leave empty");
+      bail!(
+        "Unknown formatter dialect '{other}'; use generic, postgres, sqlserver, or leave empty"
+      );
     },
   }
 }
