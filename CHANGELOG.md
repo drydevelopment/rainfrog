@@ -8,18 +8,22 @@ Fork versions are `{upstream}-dry.N` (for example `0.4.7-dry.1`): fork cut `N` o
 
 ## [Unreleased]
 
+## [0.4.7-dry.4] - 2026-12-20
+
+Fourth drydevelopment cut, based on upstream 0.4.7. Result-set tabs (one grid per SELECT) and a command-formatter Broken-pipe fix.
+
 ### Added
 
-- Result-set tabs in the Data pane: each F5 / menu Query that produces a grid appends a tab instead of replacing the last one. Switch with `[` / `]` or click; close with `x`. Output stays `o` / `r`.
+- Result-set tabs in the Data pane: each F5 / menu Query that produces a grid appends a tab instead of replacing the last one. Switch with `[` / `]` or click; close with `x`. Output stays `o` / `r` ([#26](https://github.com/drydevelopment/rainfrog/pull/26)).
 
 ### Changed
 
-- F9 / run buffer appends a result tab per SELECT (including 0-row) instead of keeping only the last grid. Stop-on-error keeps earlier tabs; DML-only scripts leave existing grids.
-- Result-set tabs cap at 10 (oldest dropped) and use a truncated SQL preview as the label.
+- F9 / run buffer appends a result tab per SELECT (including 0-row) instead of keeping only the last grid. Stop-on-error keeps earlier tabs; DML-only scripts leave existing grids ([#27](https://github.com/drydevelopment/rainfrog/pull/27)).
+- Result-set tabs cap at 10 (oldest dropped) and use a truncated SQL preview as the label ([#28](https://github.com/drydevelopment/rainfrog/pull/28)).
 
 ### Fixed
 
-- Command formatter that exits without reading stdin now reports the child's exit and stderr instead of `Broken pipe`.
+- Command formatter that exits without reading stdin now reports the child's exit and stderr instead of `Broken pipe` ([#29](https://github.com/drydevelopment/rainfrog/pull/29)).
 
 ## [0.4.7-dry.3] - 2026-12-20
 
