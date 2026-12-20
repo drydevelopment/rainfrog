@@ -17,6 +17,10 @@ Fork versions are `{upstream}-dry.N` (for example `0.4.7-dry.1`): fork cut `N` o
 - F9 / run buffer appends a result tab per SELECT (including 0-row) instead of keeping only the last grid. Stop-on-error keeps earlier tabs; DML-only scripts leave existing grids.
 - Result-set tabs cap at 10 (oldest dropped) and use a truncated SQL preview as the label.
 
+### Fixed
+
+- Command formatter that exits without reading stdin now reports the child's exit and stderr instead of `Broken pipe`.
+
 ## [0.4.7-dry.3] - 2026-12-20
 
 Third drydevelopment cut, based on upstream 0.4.7. Query tab clicks, macOS Alt chords, canonical execute keys, and no crates.io publish.
