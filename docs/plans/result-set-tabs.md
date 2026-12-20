@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| **Status** | In progress (PR 1) |
+| **Status** | In progress (PR 2) |
 | **Author** | Doug Yoder (`drydevelopment`) |
 | **Date** | 2026-12-20 |
 | **Audience** | Maintainers of the `drydevelopment/rainfrog` fork |
@@ -247,7 +247,7 @@ Does not apply. Persistence is process-local; the “model” is `Data` in `src/
 
 ### End-to-end
 
-Skip automated e2e. There is none. Manual smoke after PR 1: `make dev`, F5 two SELECTs, click and `[` `]` `x`, INSERT after SELECT, Output `o` / `r`. F9 multi-tab waits for PR 2.
+Skip automated e2e. There is none. Manual smoke: `make dev`, F5 two SELECTs, F9 a 3-SELECT buffer, click and `[` `]` `x`, INSERT after SELECT, Output `o` / `r`.
 
 ### Style
 
@@ -262,7 +262,7 @@ Most likely to break, and how this plan guards them:
 
 | Behavior | Guard |
 | --- | --- |
-| F9 still last-wins until PR 2 | Do not change `ScriptProgress` append except `progress.done` in PR 1. Do not regress Output logging. |
+| F9 last-wins | PR 2 appends on every `ScriptProgress`, not only `progress.done`. Output logging and stop-on-first-error stay. |
 | Data `h`/`j`/`k`/`l` scroll, `o`/`r` views, `y`/`Y` yank, `P` export, `F` fullscreen | New keys are `[` `]` `x` only. Existing Data key tests still pass. |
 | Query tab click, Tab/Shift+Tab focus, `q` abort, F5/Ctrl+Enter execute, F8 format | Untouched. `clicking_query_tabs_focuses_the_clicked_tab` and default-keybinding tests still pass. |
 | Output log + `Results \| Output` title | Overlay/DML does not replace that chrome. `output_log_colors_*` / `script_progress_appears_*` still pass. |

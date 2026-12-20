@@ -60,6 +60,7 @@ pub trait SettableDataTable<'a> {
   fn set_loading(&mut self);
   fn set_cancelled(&mut self);
   fn result_tab_count(&self) -> usize;
+  fn dismiss_overlay(&mut self);
 }
 
 pub trait DataComponent<'a>: Component + SettableDataTable<'a> {}
@@ -667,6 +668,10 @@ impl<'a> SettableDataTable<'a> for Data<'a> {
 
   fn result_tab_count(&self) -> usize {
     self.tabs.len()
+  }
+
+  fn dismiss_overlay(&mut self) {
+    self.overlay = DataState::Blank;
   }
 }
 

@@ -167,6 +167,7 @@ pub struct App {
   statement_started_at: Option<chrono::DateTime<chrono::Utc>>,
   last_submitted_sql: String,
   help_open: bool,
+  script_added_result_tab: bool,
 }
 
 pub(crate) fn format_footer_key_hint(hint: &str) -> String {
@@ -529,6 +530,7 @@ impl App {
       statement_started_at: None,
       last_submitted_sql: String::new(),
       help_open: false,
+      script_added_result_tab: false,
     })
   }
 
@@ -558,6 +560,47 @@ impl App {
 
   fn set_data_cancelled(&mut self) {
     self.components.data.set_cancelled();
+  }
+
+  fn apply_script_progress(
+    &mut self,
+    progress: database::ScriptProgress,
+    action_tx: &mpsc::UnboundedSender<Action>,
+  ) {
+    self.append_log_entry(&progress.sql, &progress.result.results);
+    self.state.script_progress = Some((progress.index + 1, progress.total));
+
+    let is_err = progress.result.results.is_err();
+    let statement_type = progress.result.data_statement_type();
+    let before = self.components.data.result_tab_count();
+    if is_err && before > 0 {
+      self.components.data.dismiss_overlay();
+    } else {
+      self.set_data_state(Some(progress.result.results), statement_type);
+    }
+    if self.components.data.result_tab_count() > before {
+      self.script_added_result_tab = true;
+    }
+
+    if progress.done {
+      let last = progress.index + 1;
+      let marker = if is_err {
+        format!("stopped at {last}/{}", progress.total)
+      } else {
+        format!("done {}/{}", progress.total, progress.total)
+      };
+      self.state.execution_log.push(ExecutionLogLine::Separator(marker));
+      self.state.last_query_end = Some(chrono::Utc::now());
+      self.state.query_task_running = false;
+      self.state.script_progress = None;
+      if self.script_added_result_tab {
+        let _ = action_tx.send(Action::ShowDataResults);
+      }
+      self.script_added_result_tab = false;
+    } else {
+      self.statement_started_at = Some(chrono::Utc::now());
+      self.state.query_task_running = true;
+    }
   }
 
   fn log_duration(&self) -> chrono::Duration {
@@ -765,30 +808,7 @@ impl App {
           let _ = action_tx.send(Action::ShowDataResults);
         },
         DbTaskResult::ScriptProgress(progress) => {
-          self.append_log_entry(&progress.sql, &progress.result.results);
-          self.state.script_progress = Some((progress.index + 1, progress.total));
-          if progress.done {
-            let last = progress.index + 1;
-            let marker = if progress.result.results.is_err() {
-              format!("stopped at {last}/{}", progress.total)
-            } else {
-              format!("done {}/{}", progress.total, progress.total)
-            };
-            self.state.execution_log.push(ExecutionLogLine::Separator(marker));
-            let has_rows =
-              progress.result.results.as_ref().ok().is_some_and(|rows| !rows.rows.is_empty());
-            let statement_type = progress.result.data_statement_type();
-            self.set_data_state(Some(progress.result.results), statement_type);
-            self.state.last_query_end = Some(chrono::Utc::now());
-            self.state.query_task_running = false;
-            self.state.script_progress = None;
-            if has_rows {
-              let _ = action_tx.send(Action::ShowDataResults);
-            }
-          } else {
-            self.statement_started_at = Some(chrono::Utc::now());
-            self.state.query_task_running = true;
-          }
+          self.apply_script_progress(progress, &action_tx);
         },
         DbTaskResult::ConfirmTx(rows_affected, statement, display_statement) => {
           self.state.last_query_end = Some(chrono::Utc::now());
@@ -1105,6 +1125,7 @@ impl App {
                   "--- buffer ({} statements) ---",
                   execs.len()
                 )));
+                self.script_added_result_tab = false;
                 self.set_data_loading();
                 let _ = action_tx.send(Action::ShowDataOutput);
                 self.state.script_progress = Some((1, execs.len()));
@@ -1456,6 +1477,7 @@ mod tests {
   use super::*;
   use crate::components::app_state_with_focus;
   use crate::config::default_config_contents;
+  use crate::database::{QueryResultsWithMetadata, ScriptProgress};
 
   fn test_app(focus: Focus) -> App {
     let (completion, completion_client) = CompletionCoordinator::new();
@@ -1484,6 +1506,7 @@ mod tests {
       statement_started_at: None,
       last_submitted_sql: String::new(),
       help_open: false,
+      script_added_result_tab: false,
     }
   }
 
@@ -1875,5 +1898,152 @@ mod tests {
     app.set_focus(Focus::Data);
     click(&mut app, &mut terminal, "Favorites");
     assert_eq!(app.state.focus, Focus::Favorites);
+  }
+
+  fn sample_grid(value: &str) -> Rows {
+    Rows {
+      headers: vec![
+        crate::database::Header { name: "n".into(), type_name: "int".into() },
+        crate::database::Header { name: "v".into(), type_name: "text".into() },
+      ],
+      rows: vec![vec!["1".into(), value.into()]],
+      rows_affected: None,
+    }
+  }
+
+  fn grid_progress(
+    sql: &str,
+    value: &str,
+    index: usize,
+    total: usize,
+    done: bool,
+  ) -> ScriptProgress {
+    ScriptProgress {
+      result: QueryResultsWithMetadata::new(Ok(sample_grid(value)), None),
+      sql: sql.to_owned(),
+      index,
+      total,
+      done,
+    }
+  }
+
+  fn dml_progress(
+    sql: &str,
+    affected: u64,
+    index: usize,
+    total: usize,
+    done: bool,
+  ) -> ScriptProgress {
+    ScriptProgress {
+      result: QueryResultsWithMetadata::new(
+        Ok(Rows { headers: vec![], rows: vec![], rows_affected: Some(affected) }),
+        None,
+      ),
+      sql: sql.to_owned(),
+      index,
+      total,
+      done,
+    }
+  }
+
+  fn err_progress(
+    sql: &str,
+    message: &str,
+    index: usize,
+    total: usize,
+    done: bool,
+  ) -> ScriptProgress {
+    ScriptProgress {
+      result: QueryResultsWithMetadata::new(Err(eyre!(message.to_owned())), None),
+      sql: sql.to_owned(),
+      index,
+      total,
+      done,
+    }
+  }
+
+  fn drain_actions(rx: &mut mpsc::UnboundedReceiver<Action>) -> Vec<Action> {
+    let mut actions = Vec::new();
+    while let Ok(action) = rx.try_recv() {
+      actions.push(action);
+    }
+    actions
+  }
+
+  #[test]
+  fn script_progress_appends_a_tab_per_select() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut app = test_app(Focus::Editor);
+    app.apply_script_progress(grid_progress("select 1", "one", 0, 2, false), &tx);
+    assert_eq!(app.components.data.result_tab_count(), 1);
+    assert!(!drain_actions(&mut rx).contains(&Action::ShowDataResults));
+
+    app.apply_script_progress(grid_progress("select 2", "two", 1, 2, true), &tx);
+    assert_eq!(app.components.data.result_tab_count(), 2);
+    assert!(drain_actions(&mut rx).contains(&Action::ShowDataResults));
+    let log: String = app
+      .state
+      .execution_log
+      .iter()
+      .map(|line| match line {
+        ExecutionLogLine::Separator(text) => text.clone(),
+        ExecutionLogLine::Entry(entry) => entry.sql_preview.clone(),
+      })
+      .collect::<Vec<_>>()
+      .join("\n");
+    assert!(log.contains("select 1"));
+    assert!(log.contains("select 2"));
+    assert!(log.contains("done 2/2"));
+  }
+
+  #[test]
+  fn script_error_keeps_earlier_select_tabs() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut app = test_app(Focus::Editor);
+    app.apply_script_progress(grid_progress("select 1", "one", 0, 2, false), &tx);
+    app.apply_script_progress(
+      err_progress("select bad", "relation does not exist", 1, 2, true),
+      &tx,
+    );
+    assert_eq!(app.components.data.result_tab_count(), 1);
+    assert!(drain_actions(&mut rx).contains(&Action::ShowDataResults));
+    let has_error = app.state.execution_log.iter().any(|line| match line {
+      ExecutionLogLine::Entry(entry) => matches!(entry.status, LogStatus::Error(_)),
+      ExecutionLogLine::Separator(text) => text.contains("stopped at 2/2"),
+    });
+    assert!(has_error, "error should be in Output");
+  }
+
+  #[test]
+  fn dml_only_script_does_not_add_tabs_or_leave_output() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut app = test_app(Focus::Editor);
+    app.set_data_state(Some(Ok(sample_grid("keep"))), None);
+    assert_eq!(app.components.data.result_tab_count(), 1);
+
+    app.apply_script_progress(dml_progress("insert into t values (1)", 1, 0, 1, true), &tx);
+    assert_eq!(app.components.data.result_tab_count(), 1);
+    assert!(!drain_actions(&mut rx).contains(&Action::ShowDataResults));
+  }
+
+  #[test]
+  fn zero_row_select_in_a_script_still_switches_to_results() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut app = test_app(Focus::Editor);
+    app.apply_script_progress(
+      ScriptProgress {
+        result: QueryResultsWithMetadata::new(
+          Ok(Rows { headers: vec![], rows: vec![], rows_affected: None }),
+          None,
+        ),
+        sql: "select 1 where false".into(),
+        index: 0,
+        total: 1,
+        done: true,
+      },
+      &tx,
+    );
+    assert_eq!(app.components.data.result_tab_count(), 1);
+    assert!(drain_actions(&mut rx).contains(&Action::ShowDataResults));
   }
 }
