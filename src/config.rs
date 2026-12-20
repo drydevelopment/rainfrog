@@ -458,7 +458,7 @@ fn parse_key_code_with_modifiers(
     "hyphen" => KeyCode::Char('-'),
     "minus" => KeyCode::Char('-'),
     "tab" => KeyCode::Tab,
-    c if c.len() == 1 => {
+    c if c.chars().count() == 1 => {
       let mut c = c.chars().next().unwrap();
       if modifiers.contains(KeyModifiers::SHIFT) {
         c = c.to_ascii_uppercase();
@@ -531,6 +531,54 @@ pub fn key_event_to_string(key_event: &KeyEvent) -> String {
   key.push_str(key_code);
 
   key
+}
+
+/// US-layout Option+digit characters macOS sends when Option is a compose key
+/// (`¡` for 1, `™` for 2, …). Remap them to Alt+digit so rainfrog's `<Alt-1>`
+/// bindings work even when the terminal does not send Esc+ or CSI-u.
+pub fn normalize_key_event(mut key: KeyEvent) -> KeyEvent {
+  if let KeyCode::Char(c) = key.code
+    && let Some(digit) = mac_us_option_digit(c)
+  {
+    key.code = KeyCode::Char(digit);
+    key.modifiers |= KeyModifiers::ALT;
+  }
+  key
+}
+
+fn mac_us_option_digit(c: char) -> Option<char> {
+  Some(match c {
+    '¡' => '1',
+    '™' => '2',
+    '£' => '3',
+    '¢' => '4',
+    '∞' => '5',
+    '§' => '6',
+    '¶' => '7',
+    '•' => '8',
+    'ª' => '9',
+    'º' => '0',
+    _ => return None,
+  })
+}
+
+pub fn is_bare_esc(key: &KeyEvent) -> bool {
+  key.code == KeyCode::Esc && key.modifiers.is_empty()
+}
+
+/// When EventStream splits Esc+key into two Press events, fold them into Alt+key.
+pub fn combine_esc_followup(esc: KeyEvent, followup: KeyEvent) -> (KeyEvent, Option<KeyEvent>) {
+  if !is_bare_esc(&esc) || followup.modifiers.contains(KeyModifiers::ALT) {
+    return (esc, Some(followup));
+  }
+  match followup.code {
+    KeyCode::Char(_) | KeyCode::Enter | KeyCode::Backspace => {
+      let mut combined = followup;
+      combined.modifiers |= KeyModifiers::ALT;
+      (combined, None)
+    },
+    _ => (esc, Some(followup)),
+  }
 }
 
 fn key_sequence_to_hint(key_sequence: &[KeyEvent]) -> String {
@@ -713,6 +761,48 @@ mod tests {
   use super::*;
 
   #[test]
+  fn mac_option_digit_glyphs_become_alt_number() {
+    for (glyph, digit) in [('¡', '1'), ('™', '2'), ('£', '3'), ('¢', '4'), ('∞', '5')] {
+      let remapped = normalize_key_event(KeyEvent::new(KeyCode::Char(glyph), KeyModifiers::NONE));
+      assert_eq!(remapped, KeyEvent::new(KeyCode::Char(digit), KeyModifiers::ALT), "glyph {glyph}");
+    }
+    let already_alt = normalize_key_event(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::ALT));
+    assert_eq!(already_alt, KeyEvent::new(KeyCode::Char('1'), KeyModifiers::ALT));
+  }
+
+  #[test]
+  fn unicode_glyph_keybinding_parses() {
+    assert_eq!(
+      parse_key_sequence("¡").unwrap(),
+      vec![KeyEvent::new(KeyCode::Char('¡'), KeyModifiers::NONE)]
+    );
+  }
+
+  #[test]
+  fn esc_followup_becomes_alt_digit_or_enter() {
+    let esc = KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE);
+    let (combined, extra) =
+      combine_esc_followup(esc, KeyEvent::new(KeyCode::Char('2'), KeyModifiers::NONE));
+    assert_eq!(combined, KeyEvent::new(KeyCode::Char('2'), KeyModifiers::ALT));
+    assert_eq!(extra, None);
+
+    let (combined, extra) =
+      combine_esc_followup(esc, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+    assert_eq!(combined, KeyEvent::new(KeyCode::Enter, KeyModifiers::ALT));
+    assert_eq!(extra, None);
+
+    let shifted_enter = KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT);
+    let (combined, extra) = combine_esc_followup(esc, shifted_enter);
+    assert_eq!(combined, KeyEvent::new(KeyCode::Enter, KeyModifiers::SHIFT | KeyModifiers::ALT));
+    assert_eq!(extra, None);
+
+    let (esc_out, extra) =
+      combine_esc_followup(esc, KeyEvent::new(KeyCode::Up, KeyModifiers::NONE));
+    assert_eq!(esc_out, esc);
+    assert_eq!(extra, Some(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)));
+  }
+
+  #[test]
   fn test_invalid_keybinding_is_an_error_not_a_panic() {
     let toml_src = "[keybindings.Editor]\n\"<bogus-key>\" = \"Quit\"\n";
     let err = toml::from_str::<Config>(toml_src).unwrap_err();
@@ -759,6 +849,35 @@ mod tests {
     assert_eq!(
       config.keybindings.hint_for_action(Focus::Menu, &Action::FocusMenu, "<alt+1>"),
       None
+    );
+  }
+
+  #[test]
+  fn default_pane_jumps_are_alt_digits_and_execute_is_f5_or_ctrl_enter() {
+    let c: Config = toml::from_str(CONFIG).unwrap();
+    for focus in [Focus::Menu, Focus::Editor, Focus::History, Focus::Data, Focus::Favorites] {
+      let keymap = c.keybindings.get(&focus).unwrap();
+      assert_eq!(keymap.get(&parse_key_sequence("<Alt-1>").unwrap()), Some(&Action::FocusMenu));
+      assert_eq!(keymap.get(&parse_key_sequence("<Alt-2>").unwrap()), Some(&Action::FocusEditor));
+      assert_eq!(keymap.get(&parse_key_sequence("<Alt-3>").unwrap()), Some(&Action::FocusData));
+      assert_eq!(keymap.get(&parse_key_sequence("<Alt-4>").unwrap()), Some(&Action::FocusHistory));
+      assert_eq!(
+        keymap.get(&parse_key_sequence("<Alt-5>").unwrap()),
+        Some(&Action::FocusFavorites)
+      );
+      for chord in ["<Ctrl-k>", "<Ctrl-j>", "<Ctrl-h>", "<Ctrl-g>", "<Ctrl-m>"] {
+        assert_eq!(
+          keymap.get(&parse_key_sequence(chord).unwrap()),
+          None,
+          "{chord} must not be a default pane jump in {focus:?}"
+        );
+      }
+    }
+    let editor = c.keybindings.get(&Focus::Editor).unwrap();
+    assert_eq!(editor.get(&parse_key_sequence("<F5>").unwrap()), Some(&Action::SubmitEditorQuery));
+    assert_eq!(
+      editor.get(&parse_key_sequence("<Ctrl-enter>").unwrap()),
+      Some(&Action::SubmitEditorQuery)
     );
   }
 
