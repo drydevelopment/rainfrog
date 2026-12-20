@@ -13,6 +13,7 @@ Fork versions are `{upstream}-dry.N` (for example `0.4.7-dry.1`): fork cut `N` o
 - Default pane jumps are `Alt+1`–`5` only; `Ctrl+k` / `j` / `h` / `g` / `m` are no longer defaults.
 - Run current is `F5` or `Ctrl+Enter`. The footer advertises those two; `Alt+Enter` still works as a silent alias.
 - Footer shows `F9` for run buffer and `F6` for external editor; `Alt+Shift+Enter` and `Alt+e` remain bound.
+- Fork CD no longer publishes crate `rainfrog` to crates.io or pushes Docker Hub. `Cargo.toml` sets `publish = false` until this fork has its own crate name.
 
 ### Fixed
 

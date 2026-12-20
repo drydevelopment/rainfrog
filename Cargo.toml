@@ -8,6 +8,7 @@ repository = "https://github.com/achristmascarl/rainfrog"
 authors = ["achristmascarl <carl@rainfrog.dev>"]
 build = "build.rs"
 license = "MIT"
+publish = false
 exclude = [
   ".github/*",
   "vhs/*",
