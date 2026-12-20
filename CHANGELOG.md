@@ -8,6 +8,10 @@ Fork versions are `{upstream}-dry.N` (for example `0.4.7-dry.1`): fork cut `N` o
 
 ## [Unreleased]
 
+### Added
+
+- Result-set tabs in the Data pane: each F5 / menu Query that produces a grid appends a tab instead of replacing the last one. Switch with `[` / `]` or click; close with `x`. Output stays `o` / `r`.
+
 ## [0.4.7-dry.3] - 2026-12-20
 
 Third drydevelopment cut, based on upstream 0.4.7. Query tab clicks, macOS Alt chords, canonical execute keys, and no crates.io publish.

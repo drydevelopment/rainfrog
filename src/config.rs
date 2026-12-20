@@ -879,6 +879,10 @@ mod tests {
       editor.get(&parse_key_sequence("<Ctrl-enter>").unwrap()),
       Some(&Action::SubmitEditorQuery)
     );
+    let data = c.keybindings.get(&Focus::Data).unwrap();
+    assert_eq!(data.get(&parse_key_sequence("[").unwrap()), Some(&Action::PrevResultTab));
+    assert_eq!(data.get(&parse_key_sequence("]").unwrap()), Some(&Action::NextResultTab));
+    assert_eq!(data.get(&parse_key_sequence("x").unwrap()), Some(&Action::CloseResultTab));
   }
 
   #[test]

@@ -129,6 +129,12 @@ fn help_group(action: &Action) -> &'static str {
     | Action::Help
     | Action::Query(..)
     | Action::QueryScript { .. } => "Run",
+    Action::ShowDataOutput
+    | Action::ShowDataResults
+    | Action::PrevResultTab
+    | Action::NextResultTab
+    | Action::CloseResultTab
+    | Action::ClearExecutionLog => "Results",
     _ => "Pane",
   }
 }
