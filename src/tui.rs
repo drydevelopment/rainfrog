@@ -8,7 +8,8 @@ use crossterm::{
   cursor,
   event::{
     DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
-    Event as CrosstermEvent, KeyEvent, KeyEventKind, MouseEvent,
+    Event as CrosstermEvent, KeyEvent, KeyEventKind, KeyboardEnhancementFlags, MouseEvent,
+    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
   },
   terminal::SetTitle,
   terminal::{EnterAlternateScreen, LeaveAlternateScreen},
@@ -28,6 +29,10 @@ pub fn io() -> IO {
 }
 pub type Frame<'a> = ratatui::Frame<'a>;
 
+/// Long enough to catch Esc+digit from Option-as-meta, short enough that a
+/// real Esc for vim is not delayed into the next typed character.
+const ESC_ALT_TIMEOUT: Duration = Duration::from_millis(40);
+
 fn clear_terminal_for_full_redraw<B: ratatui::backend::Backend>(
   terminal: &mut ratatui::Terminal<B>,
 ) -> std::result::Result<(), B::Error> {
@@ -37,6 +42,60 @@ fn clear_terminal_for_full_redraw<B: ratatui::backend::Backend>(
   terminal.current_buffer_mut().reset();
   terminal.swap_buffers();
   Ok(())
+}
+
+fn dispatch_non_key(
+  evt: CrosstermEvent,
+  event_tx: &UnboundedSender<Event>,
+  last_frame_mouse_event: &mut Option<MouseEvent>,
+) {
+  match evt {
+    CrosstermEvent::Mouse(mouse) => {
+      *last_frame_mouse_event = Some(mouse);
+    },
+    CrosstermEvent::Resize(x, y) => {
+      event_tx.send(Event::Resize(x, y)).unwrap();
+    },
+    CrosstermEvent::FocusLost => {
+      event_tx.send(Event::FocusLost).unwrap();
+    },
+    CrosstermEvent::FocusGained => {
+      event_tx.send(Event::FocusGained).unwrap();
+    },
+    CrosstermEvent::Paste(s) => {
+      event_tx.send(Event::Paste(s)).unwrap();
+    },
+    CrosstermEvent::Key(_) => {},
+  }
+}
+
+async fn ingest_esc_followup(
+  esc: KeyEvent,
+  reader: &mut crossterm::event::EventStream,
+  event_tx: &UnboundedSender<Event>,
+  last_frame_mouse_event: &mut Option<MouseEvent>,
+) {
+  match tokio::time::timeout(ESC_ALT_TIMEOUT, reader.next()).await {
+    Ok(Some(Ok(CrosstermEvent::Key(next)))) if next.kind == KeyEventKind::Press => {
+      let next = crate::config::normalize_key_event(next);
+      let (combined, extra) = crate::config::combine_esc_followup(esc, next);
+      event_tx.send(Event::Key(combined)).unwrap();
+      if let Some(extra) = extra {
+        event_tx.send(Event::Key(extra)).unwrap();
+      }
+    },
+    Ok(Some(Ok(other))) => {
+      event_tx.send(Event::Key(esc)).unwrap();
+      dispatch_non_key(other, event_tx, last_frame_mouse_event);
+    },
+    Ok(Some(Err(_))) => {
+      event_tx.send(Event::Key(esc)).unwrap();
+      event_tx.send(Event::Error).unwrap();
+    },
+    Ok(None) | Err(_) => {
+      event_tx.send(Event::Key(esc)).unwrap();
+    },
+  }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -140,6 +199,7 @@ impl Tui {
         let tick_delay = tick_interval.tick();
         let render_delay = render_interval.tick();
         let crossterm_event = reader.next().fuse();
+        let mut pending_esc = None;
         tokio::select! {
           _ = _cancellation_token.cancelled() => {
             break;
@@ -150,7 +210,12 @@ impl Tui {
                 match evt {
                   CrosstermEvent::Key(key) => {
                     if key.kind == KeyEventKind::Press {
-                      _event_tx.send(Event::Key(key)).unwrap();
+                      let key = crate::config::normalize_key_event(key);
+                      if crate::config::is_bare_esc(&key) {
+                        pending_esc = Some(key);
+                      } else {
+                        _event_tx.send(Event::Key(key)).unwrap();
+                      }
                     }
                   },
                   CrosstermEvent::Mouse(mouse) => {
@@ -186,6 +251,9 @@ impl Tui {
             }
           },
         }
+        if let Some(esc) = pending_esc {
+          ingest_esc_followup(esc, &mut reader, &_event_tx, &mut last_frame_mouse_event).await;
+        }
       }
     });
   }
@@ -220,6 +288,12 @@ impl Tui {
     if self.paste {
       crossterm::execute!(io(), EnableBracketedPaste)?;
     }
+    // Kitty CSI-u so Option/Alt chords are one event. Unsupported terminals
+    // ignore the sequence; Windows execute_winapi is Unsupported.
+    let _ = crossterm::execute!(
+      io(),
+      PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+    );
     self.start();
     Ok(())
   }
@@ -228,6 +302,7 @@ impl Tui {
     self.stop()?;
     if crossterm::terminal::is_raw_mode_enabled()? {
       self.flush()?;
+      let _ = crossterm::execute!(io(), PopKeyboardEnhancementFlags);
       if self.paste {
         crossterm::execute!(io(), DisableBracketedPaste)?;
       }
