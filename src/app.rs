@@ -545,13 +545,27 @@ impl App {
     self.state.history = vec![];
   }
 
-  fn set_data_state(&mut self, data: Option<Result<Rows>>, statement_type: Option<Statement>) {
+  fn set_data_state(
+    &mut self,
+    data: Option<Result<Rows>>,
+    statement_type: Option<Statement>,
+  ) -> bool {
     let result_rows = data
       .as_ref()
       .and_then(|result| result.as_ref().ok())
       .filter(|_| !matches!(statement_type.as_ref(), Some(Statement::Explain { .. })));
     self.completion.add_result_rows(result_rows);
-    self.components.data.set_data_state(data, statement_type);
+    self.components.data.set_data_state(data, statement_type)
+  }
+
+  fn set_data_state_from_sql(
+    &mut self,
+    data: Option<Result<Rows>>,
+    statement_type: Option<Statement>,
+    sql: &str,
+  ) -> bool {
+    self.components.data.set_tab_sql(Some(sql));
+    self.set_data_state(data, statement_type)
   }
 
   fn set_data_loading(&mut self) {
@@ -572,13 +586,13 @@ impl App {
 
     let is_err = progress.result.results.is_err();
     let statement_type = progress.result.data_statement_type();
-    let before = self.components.data.result_tab_count();
-    if is_err && before > 0 {
+    if is_err && self.components.data.result_tab_count() > 0 {
       self.components.data.dismiss_overlay();
-    } else {
-      self.set_data_state(Some(progress.result.results), statement_type);
-    }
-    if self.components.data.result_tab_count() > before {
+    } else if self.set_data_state_from_sql(
+      Some(progress.result.results),
+      statement_type,
+      &progress.sql,
+    ) {
       self.script_added_result_tab = true;
     }
 
@@ -800,8 +814,9 @@ impl App {
       match database.get_query_results().await? {
         DbTaskResult::Finished(results) => {
           let statement_type = results.data_statement_type();
-          self.append_log_entry(&self.last_submitted_sql.clone(), &results.results);
-          self.set_data_state(Some(results.results), statement_type);
+          let sql = self.last_submitted_sql.clone();
+          self.append_log_entry(&sql, &results.results);
+          self.set_data_state_from_sql(Some(results.results), statement_type, &sql);
           self.state.last_query_end = Some(chrono::Utc::now());
           self.state.query_task_running = false;
           self.state.script_progress = None;
@@ -907,7 +922,8 @@ impl App {
                   self.state.last_query_end = Some(chrono::Utc::now());
                   if let Some(results) = response {
                     let statement_type = results.data_statement_type();
-                    self.set_data_state(Some(results.results), statement_type);
+                    let sql = self.last_submitted_sql.clone();
+                    self.set_data_state_from_sql(Some(results.results), statement_type, &sql);
                     self.set_focus(Focus::Editor);
                   }
                 },
@@ -1135,7 +1151,9 @@ impl App {
                 self.state.last_query_end = None;
                 self.statement_started_at = Some(chrono::Utc::now());
               },
-              Err(e) => self.set_data_state(Some(Err(e.into())), None),
+              Err(e) => {
+                self.set_data_state(Some(Err(e.into())), None);
+              },
             }
           },
           Action::Query(query_lines, confirmed, bypass) => 'query_action: {
@@ -1179,7 +1197,9 @@ impl App {
                 self.state.script_progress = None;
                 self.statement_started_at = Some(chrono::Utc::now());
               },
-              Err(e) => self.set_data_state(Some(Err(e)), None),
+              Err(e) => {
+                self.set_data_state(Some(Err(e)), None);
+              },
               _ => {
                 self
                   .set_data_state(Some(Err(eyre!("Missing statement type but not bypass"))), None);
@@ -2044,6 +2064,21 @@ mod tests {
       &tx,
     );
     assert_eq!(app.components.data.result_tab_count(), 1);
+    assert!(drain_actions(&mut rx).contains(&Action::ShowDataResults));
+  }
+
+  #[test]
+  fn script_progress_at_cap_still_switches_to_results() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut app = test_app(Focus::Editor);
+    for i in 0..10 {
+      app.set_data_state(Some(Ok(sample_grid(&format!("{i}")))), None);
+    }
+    assert_eq!(app.components.data.result_tab_count(), 10);
+    let _ = drain_actions(&mut rx);
+
+    app.apply_script_progress(grid_progress("select 11", "eleven", 0, 1, true), &tx);
+    assert_eq!(app.components.data.result_tab_count(), 10);
     assert!(drain_actions(&mut rx).contains(&Action::ShowDataResults));
   }
 }

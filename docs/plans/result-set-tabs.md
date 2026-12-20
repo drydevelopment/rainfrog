@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| **Status** | In progress (PR 2) |
+| **Status** | In progress (PR 3) |
 | **Author** | Doug Yoder (`drydevelopment`) |
 | **Date** | 2026-12-20 |
 | **Audience** | Maintainers of the `drydevelopment/rainfrog` fork |
@@ -274,9 +274,9 @@ Baseline: run `make ci` on this branch before calling a PR done. Tell new failur
 
 ## Implementation order
 
-1. **PR 1 — Keep grids + tab chrome** (this kickoff). Model (`Vec<ResultTab>` + overlay), F5/menu append, strip + click + `[` `]` `x`, Help/footer, tests, CHANGELOG `[Unreleased]`.
+1. **PR 1 — Keep grids + tab chrome.** Model (`Vec<ResultTab>` + overlay), F5/menu append, strip + click + `[` `]` `x`, Help/footer, tests, CHANGELOG `[Unreleased]`.
 2. **PR 2 — F9 fills tabs.** `ScriptProgress` appends a tab per finished grid, not only `progress.done`.
-3. **PR 3 — Cap, SQL labels, polish.** Max 10 drop oldest; labels from SQL preview.
+3. **PR 3 — Cap, SQL labels, polish** (this kickoff). Max 10 drop oldest; labels from SQL preview; README keys.
 
 PR 1 internal order: append vs overlay in `data.rs` → draw strip → mouse hit-test → actions/config/footer/Help → tests → CHANGELOG → `make ci`.
 

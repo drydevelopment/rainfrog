@@ -34,6 +34,45 @@ const RESULT_TAB_PADDING_LEFT: &str = " ";
 const RESULT_TAB_PADDING_RIGHT: &str = "";
 const RESULT_TAB_DIVIDER: &str = " ";
 
+/// Hard cap so a long script cannot unbounded-grow RAM. Oldest tab is dropped.
+const MAX_RESULT_TABS: usize = 10;
+const RESULT_TAB_LABEL_MAX_COLS: usize = 24;
+
+/// Collapse SQL to one line, strip `<>`, and truncate to ~24 columns.
+fn format_result_tab_label(sql: &str, fallback_n: usize) -> String {
+  let collapsed = sql.split_whitespace().collect::<Vec<_>>().join(" ");
+  let stripped: String = collapsed.chars().filter(|&c| c != '<' && c != '>').collect();
+  if stripped.is_empty() {
+    return format!("Result {fallback_n}");
+  }
+  truncate_tab_label(&stripped, RESULT_TAB_LABEL_MAX_COLS)
+}
+
+fn truncate_tab_label(text: &str, max_cols: usize) -> String {
+  if UnicodeWidthStr::width(text) <= max_cols {
+    return text.to_owned();
+  }
+  if max_cols == 0 {
+    return String::new();
+  }
+  let ellipsis = "…";
+  let ellipsis_width = UnicodeWidthStr::width(ellipsis);
+  let target = max_cols.saturating_sub(ellipsis_width);
+  let mut used = 0_usize;
+  let mut end = 0_usize;
+  for (idx, grapheme) in text.grapheme_indices(true) {
+    let grapheme_width = grapheme.width();
+    if used.saturating_add(grapheme_width) > target {
+      break;
+    }
+    used = used.saturating_add(grapheme_width);
+    end = idx + grapheme.len();
+  }
+  let mut out = text[..end].to_owned();
+  out.push_str(ellipsis);
+  out
+}
+
 #[allow(clippy::large_enum_variant)]
 #[derive(Default)]
 pub enum DataState<'a> {
@@ -56,7 +95,14 @@ pub struct ExplainOffsets {
 }
 
 pub trait SettableDataTable<'a> {
-  fn set_data_state(&mut self, data: Option<Result<Rows>>, statement_type: Option<Statement>);
+  /// Apply query results. Returns `true` when a result tab was appended
+  /// (including when the cap dropped the oldest so the count stays at 10).
+  fn set_data_state(
+    &mut self,
+    data: Option<Result<Rows>>,
+    statement_type: Option<Statement>,
+  ) -> bool;
+  fn set_tab_sql(&mut self, sql: Option<&str>);
   fn set_loading(&mut self);
   fn set_cancelled(&mut self);
   fn result_tab_count(&self) -> usize;
@@ -130,6 +176,7 @@ pub struct Data<'a> {
   output_offset: u16,
   tab_strip: Option<Rect>,
   next_tab_number: usize,
+  pending_tab_sql: Option<String>,
 }
 
 fn error_text(error: &eyre::Report) -> String {
@@ -187,6 +234,7 @@ impl<'a> Data<'a> {
       overlay: DataState::Blank,
       tab_strip: None,
       next_tab_number: 1,
+      pending_tab_sql: None,
     }
   }
 
@@ -213,9 +261,18 @@ impl<'a> Data<'a> {
       self.next_tab_number = 1;
     }
     if tab.label.is_empty() {
-      tab.label = format!("Result {}", self.next_tab_number);
+      let fallback_n = self.next_tab_number;
+      tab.label = match self.pending_tab_sql.take() {
+        Some(sql) => format_result_tab_label(&sql, fallback_n),
+        None => format!("Result {fallback_n}"),
+      };
+    } else {
+      self.pending_tab_sql = None;
     }
     self.next_tab_number = self.next_tab_number.saturating_add(1);
+    if self.tabs.len() >= MAX_RESULT_TABS {
+      self.tabs.remove(0);
+    }
     self.tabs.push(tab);
     self.selected = self.tabs.len() - 1;
     self.overlay = DataState::Blank;
@@ -581,20 +638,27 @@ impl<'a> Data<'a> {
 }
 
 impl<'a> SettableDataTable<'a> for Data<'a> {
-  fn set_data_state(&mut self, data: Option<Result<Rows>>, statement_type: Option<Statement>) {
+  fn set_data_state(
+    &mut self,
+    data: Option<Result<Rows>>,
+    statement_type: Option<Statement>,
+  ) -> bool {
     let mut tab = ResultTab::empty();
-    match data {
+    let appended = match data {
       Some(Ok(rows)) => {
         if rows.rows.is_empty() && rows.rows_affected.is_some_and(|n| n > 0) {
           self.overlay = DataState::RowsAffected(rows.rows_affected.unwrap());
+          false
         } else if rows.rows.is_empty()
           && statement_type.is_some()
           && !matches!(statement_type, Some(Statement::Query(_)))
         {
           self.overlay = DataState::StatementCompleted(statement_type.unwrap());
+          false
         } else if rows.rows.is_empty() {
           tab.state = DataState::NoResults;
           self.push_result_tab(tab);
+          true
         } else if matches!(statement_type, Some(Statement::Explain { .. })) {
           tab.explain_width =
             rows.rows.iter().fold(0_u16, |acc, r| acc.max(r.join(" ").len() as u16));
@@ -602,6 +666,7 @@ impl<'a> SettableDataTable<'a> for Data<'a> {
           tab.explain_scroll = Some(ExplainOffsets { y_offset: 0, x_offset: 0 });
           tab.state = DataState::Explain(Text::from_iter(rows.rows.iter().map(|r| r.join(" "))));
           self.push_result_tab(tab);
+          true
         } else {
           let row_spacing_enabled = self.config.settings.data_row_spacer.unwrap_or(false);
           let row_bottom_margin: u16 = if row_spacing_enabled { 1 } else { 0 };
@@ -645,17 +710,28 @@ impl<'a> SettableDataTable<'a> for Data<'a> {
           tab.scrollable.set_table(buf_table, column_widths, rows.rows.len(), data_row_offset);
           tab.state = DataState::HasResults(rows);
           self.push_result_tab(tab);
+          true
         }
       },
       Some(Err(e)) => {
         self.overlay = DataState::Error(e);
+        false
       },
       _ => {
         if self.tabs.is_empty() {
           self.overlay = DataState::Blank;
         }
+        false
       },
+    };
+    if !appended {
+      self.pending_tab_sql = None;
     }
+    appended
+  }
+
+  fn set_tab_sql(&mut self, sql: Option<&str>) {
+    self.pending_tab_sql = sql.map(str::to_owned);
   }
 
   fn set_loading(&mut self) {
@@ -1644,5 +1720,71 @@ mod tests {
     assert_eq!(result_tab_at(area, &titles, 30), Some(2));
     assert_eq!(result_tab_at(area, &titles, 9), None);
     assert_eq!(result_tab_at(area, &titles, 50), None);
+  }
+
+  #[test]
+  fn result_tab_label_collapses_whitespace_and_strips_angle_brackets() {
+    assert_eq!(format_result_tab_label("  SELECT   *\n  FROM <t>  ", 1), "SELECT * FROM t");
+    assert_eq!(format_result_tab_label("SELECT 1", 1), "SELECT 1");
+    assert_eq!(format_result_tab_label("   \n  <>  ", 3), "Result 3");
+    assert_eq!(format_result_tab_label("", 1), "Result 1");
+  }
+
+  #[test]
+  fn result_tab_label_truncates_to_24_columns() {
+    let label = format_result_tab_label("SELECT a_very_long_column_name FROM t", 1);
+    assert_eq!(label, "SELECT a_very_long_colu…");
+    assert_eq!(UnicodeWidthStr::width(label.as_str()), RESULT_TAB_LABEL_MAX_COLS);
+  }
+
+  #[test]
+  fn eleventh_append_drops_oldest_and_selects_newest() {
+    let mut data = Data::new();
+    for i in 1..=11 {
+      data.set_tab_sql(Some(&format!("SELECT {i}")));
+      assert!(
+        data.set_data_state(Some(Ok(sample_grid(&i.to_string()))), None),
+        "append {i} should add a tab"
+      );
+    }
+    assert_eq!(data.result_tab_count(), 10);
+    assert_eq!(data.tabs[0].label, "SELECT 2");
+    assert_eq!(data.tabs[9].label, "SELECT 11");
+    assert_eq!(data.selected, 9);
+    match &data.tabs[9].state {
+      DataState::HasResults(rows) => assert_eq!(rows.rows[0][1], "11"),
+      _ => panic!("expected HasResults"),
+    }
+    match &data.tabs[0].state {
+      DataState::HasResults(rows) => assert_eq!(rows.rows[0][1], "2"),
+      _ => panic!("expected oldest remaining to be SELECT 2"),
+    }
+  }
+
+  #[test]
+  fn unused_tab_sql_does_not_leak_onto_the_next_grid() {
+    let mut data = Data::new();
+    data.set_tab_sql(Some("INSERT INTO t VALUES (1)"));
+    assert!(!data.set_data_state(
+      Some(Ok(Rows { headers: vec![], rows: vec![], rows_affected: Some(1) })),
+      None,
+    ));
+    assert!(data.set_data_state(Some(Ok(sample_grid("after"))), None));
+    assert_eq!(data.tabs[0].label, "Result 1");
+  }
+
+  #[test]
+  fn zero_row_select_with_sql_is_still_a_tab() {
+    let mut data = Data::new();
+    data.set_tab_sql(Some("SELECT 1 WHERE false"));
+    assert!(
+      data.set_data_state(
+        Some(Ok(Rows { headers: vec![], rows: vec![], rows_affected: None })),
+        None,
+      )
+    );
+    assert_eq!(data.result_tab_count(), 1);
+    assert_eq!(data.tabs[0].label, "SELECT 1 WHERE false");
+    assert!(matches!(data.tabs[0].state, DataState::NoResults));
   }
 }

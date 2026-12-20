@@ -632,6 +632,9 @@ Vim keybindings in rainfrog can be found at [vim.rs](./src/vim.rs).
 | `P`                       | export results to csv          |
 | `o`                       | show the execution Output log  |
 | `r`                       | show the results grid          |
+| `[`                       | previous result tab            |
+| `]`                       | next result tab                |
+| `x`                       | close current result tab       |
 | `Shift+c`                 | clear the session Output log   |
 | `j`, `↓`                  | scroll down by 1 row           |
 | `k`, `↑`                  | scroll up by 1 row             |
