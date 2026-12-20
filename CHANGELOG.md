@@ -8,17 +8,21 @@ Fork versions are `{upstream}-dry.N` (for example `0.4.7-dry.1`): fork cut `N` o
 
 ## [Unreleased]
 
+## [0.4.7-dry.3] - 2026-12-20
+
+Third drydevelopment cut, based on upstream 0.4.7. Query tab clicks, macOS Alt chords, canonical execute keys, and no crates.io publish.
+
 ### Changed
 
-- Default pane jumps are `Alt+1`–`5` only; `Ctrl+k` / `j` / `h` / `g` / `m` are no longer defaults.
-- Run current is `F5` or `Ctrl+Enter`. The footer advertises those two; `Alt+Enter` still works as a silent alias.
-- Footer shows `F9` for run buffer and `F6` for external editor; `Alt+Shift+Enter` and `Alt+e` remain bound.
-- Fork CD no longer publishes crate `rainfrog` to crates.io or pushes Docker Hub. `Cargo.toml` sets `publish = false` until this fork has its own crate name.
+- Default pane jumps are `Alt+1`–`5` only; `Ctrl+k` / `j` / `h` / `g` / `m` are no longer defaults ([#10](https://github.com/drydevelopment/rainfrog/pull/10)).
+- Run current is `F5` or `Ctrl+Enter`. The footer advertises those two; `Alt+Enter` still works as a silent alias ([#10](https://github.com/drydevelopment/rainfrog/pull/10)).
+- Footer shows `F9` for run buffer and `F6` for external editor; `Alt+Shift+Enter` and `Alt+e` remain bound ([#10](https://github.com/drydevelopment/rainfrog/pull/10)).
+- Fork CD no longer publishes crate `rainfrog` to crates.io or pushes Docker Hub. `Cargo.toml` sets `publish = false` until this fork has its own crate name ([#9](https://github.com/drydevelopment/rainfrog/pull/9)).
 
 ### Fixed
 
-- Clicking Query, History, or Favorites now focuses that tab instead of cycling left-to-right.
-- macOS Option+digit and Option+Enter focus/execute chords: request kitty CSI-u, remap US Option glyphs (`¡™£¢∞`) to Alt+1–5, and coalesce EventStream Esc+key. iTerm Option+number split-pane switching steals `Alt+1`–`5`; README notes setting that shortcut to No shortcut.
+- Clicking Query, History, or Favorites now focuses that tab instead of cycling left-to-right ([#10](https://github.com/drydevelopment/rainfrog/pull/10)).
+- macOS Option+digit and Option+Enter focus/execute chords: request kitty CSI-u, remap US Option glyphs (`¡™£¢∞`) to Alt+1–5, and coalesce EventStream Esc+key. iTerm Option+number split-pane switching steals `Alt+1`–`5`; README notes setting that shortcut to No shortcut ([#10](https://github.com/drydevelopment/rainfrog/pull/10)).
 
 ## [0.4.7-dry.2] - 2026-12-18
 
