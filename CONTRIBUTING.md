@@ -51,7 +51,8 @@ cargo clippy --all-targets --all-features --workspace -- -D warnings
 
 ### CI
 
-in addition to the tests and formatting, the CI workflow will run
-tests on multiple targets when a pull request is opened. it's okay
-if you aren't able to test for multiple platforms locally and to
-catch those issues in CI, but they will need to be fixed before merging.
+this fork's CI is `make ci`: fmt, clippy `-D warnings`, and
+`cargo test --workspace --all-features` on ubuntu-24.04. it does not run
+upstream's Docker / Windows / macOS / musl / android / ish matrix.
+`make ci-signoff` runs the same commands locally and posts a `local-ci`
+commit status on drydevelopment/rainfrog.
