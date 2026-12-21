@@ -303,8 +303,16 @@ impl<'a> Editor<'a> {
   }
 
   fn rename_console(&mut self, index: usize, name: String) {
+    if index >= self.consoles.len() {
+      return;
+    }
+    // Default names include a space (`Scratch 1`). Keep that label when Enter
+    // submits the current value; only sanitize a newly typed name.
+    if name.trim() == self.consoles[index].name {
+      return;
+    }
     let name = sanitize_console_name(&name);
-    if name.is_empty() || index >= self.consoles.len() {
+    if name.is_empty() {
       return;
     }
     if self.consoles.iter().enumerate().any(|(i, console)| i != index && console.name == name) {
@@ -2460,6 +2468,15 @@ mod tests {
     assert_eq!(editor.consoles[1].name, "Scratch 2");
     editor.update(Action::RenameConsole { index: 1, name: "orders".into() }, &state).unwrap();
     assert_eq!(editor.consoles[1].name, "orders");
+  }
+
+  #[test]
+  fn rename_keeps_default_scratch_name_on_unchanged_enter() {
+    let mut editor = Editor::new();
+    let state = app_state_with_focus(Focus::Editor);
+    editor.update(Action::NewConsole, &state).unwrap();
+    editor.update(Action::RenameConsole { index: 1, name: "Scratch 2".into() }, &state).unwrap();
+    assert_eq!(editor.consoles[1].name, "Scratch 2");
   }
 
   #[test]
