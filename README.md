@@ -529,6 +529,11 @@ Long lines wrap at word boundaries (`WordOrGlyph`); tokens wider than the pane
 split so the camera stays on the left. Visual-line (`V`) parks on column 0;
 `$` / `l` / `f` still reach the end of the line.
 
+`$n`, `?`, and `:name` placeholders open a Parameters overlay before
+`F5` / `F9` / `F7`; type SQL fragments (`'text'`, `42`, `NULL`). last
+values stay in memory for this session. Postgres `?` is jsonb, not a
+parameter.
+
 keybindings may not behave exactly like vim. the full list of active
 Vim keybindings in rainfrog can be found at [vim.rs](./src/vim.rs).
 
