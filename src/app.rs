@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 #[cfg(feature = "arboard")]
 use arboard::Clipboard;
 use color_eyre::eyre::{Result, eyre};
@@ -168,6 +170,7 @@ pub struct App {
   last_submitted_sql: String,
   help_open: bool,
   script_added_result_tab: bool,
+  last_parameter_values: HashMap<String, String>,
 }
 
 pub(crate) fn format_footer_key_hint(hint: &str) -> String {
@@ -531,6 +534,7 @@ impl App {
       last_submitted_sql: String::new(),
       help_open: false,
       script_added_result_tab: false,
+      last_parameter_values: HashMap::new(),
     })
   }
 
@@ -885,7 +889,11 @@ impl App {
                       },
                       _ => vec![query],
                     };
-                    action_tx.send(Action::QueryScript { statements, confirmed: false, bypass })?;
+                    action_tx.send(crate::parameters::action_for_script(
+                      statements,
+                      bypass,
+                      self.state.driver,
+                    ))?;
                     self.set_focus(Focus::Editor);
                   } else {
                     action_tx.send(crate::parameters::action_for_single_query(
@@ -896,15 +904,12 @@ impl App {
                     self.set_focus(Focus::Editor);
                   }
                 },
-                Some(PopUpPayload::SubmitParameters { sql, bypass, script }) => {
+                Some(PopUpPayload::SubmitParameters { statements, values, bypass, script }) => {
+                  self.last_parameter_values.extend(values);
                   if script {
-                    action_tx.send(Action::QueryScript {
-                      statements: vec![sql],
-                      confirmed: false,
-                      bypass,
-                    })?;
+                    action_tx.send(Action::QueryScript { statements, confirmed: false, bypass })?;
                   } else {
-                    action_tx.send(Action::Query(vec![sql], false, bypass))?;
+                    action_tx.send(Action::Query(statements, false, bypass))?;
                   }
                   self.set_focus(Focus::Editor);
                 },
@@ -1113,10 +1118,11 @@ impl App {
           },
           Action::ShowParameters { sql, bypass, script } => {
             self.set_popup(Box::new(Parameters::new(
-              sql.join("\n"),
+              sql.clone(),
               self.state.driver,
               *bypass,
               *script,
+              &self.last_parameter_values,
             )));
           },
           Action::Help => {
@@ -1552,6 +1558,7 @@ mod tests {
       last_submitted_sql: String::new(),
       help_open: false,
       script_added_result_tab: false,
+      last_parameter_values: HashMap::new(),
     }
   }
 

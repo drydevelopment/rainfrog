@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use color_eyre::eyre::Result;
 use crossterm::event::KeyEvent;
 use ratatui::{
@@ -43,9 +45,21 @@ pub enum PopUpPayload {
   ConfirmExport(bool),
   ConfirmYank(bool),
   NamedFavorite(String, Vec<String>),
-  SubmitQuery { query: String, bypass: bool, buffer: bool },
-  ConfirmScript { statements: Vec<String>, bypass: bool },
-  SubmitParameters { sql: String, bypass: bool, script: bool },
+  SubmitQuery {
+    query: String,
+    bypass: bool,
+    buffer: bool,
+  },
+  ConfirmScript {
+    statements: Vec<String>,
+    bypass: bool,
+  },
+  SubmitParameters {
+    statements: Vec<String>,
+    values: HashMap<String, String>,
+    bypass: bool,
+    script: bool,
+  },
 }
 
 pub trait PopUp {

@@ -15,21 +15,26 @@ pub struct Placeholder {
 }
 
 pub fn find_placeholders(sql: &str, driver: Driver) -> Vec<Placeholder> {
+  find_placeholders_from(sql, driver, 0)
+}
+
+fn find_placeholders_from(sql: &str, driver: Driver, question_offset: usize) -> Vec<Placeholder> {
   let dialect = get_dialect(driver);
-  find_placeholders_with_dialect(sql, driver, dialect.as_ref())
+  find_placeholders_with_dialect(sql, driver, dialect.as_ref(), question_offset)
 }
 
 fn find_placeholders_with_dialect(
   sql: &str,
   driver: Driver,
   dialect: &dyn Dialect,
+  question_offset: usize,
 ) -> Vec<Placeholder> {
   let tokens = match Tokenizer::new(dialect, sql).with_unescape(false).tokenize_with_location() {
     Ok(tokens) => tokens,
     Err(_) => return Vec::new(),
   };
   let mut placeholders = Vec::new();
-  let mut question_index = 0usize;
+  let mut question_index = question_offset;
   let mut index = 0usize;
   while index < tokens.len() {
     let token = &tokens[index];
@@ -101,6 +106,45 @@ pub fn action_for_single_query(lines: Vec<String>, bypass: bool, driver: Driver)
     Action::Query(lines, false, bypass)
   } else {
     Action::ShowParameters { sql: lines, bypass, script: false }
+  }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScriptParameterPlan {
+  pub fields: Vec<String>,
+  pub per_statement: Vec<Vec<Placeholder>>,
+}
+
+pub fn script_parameter_plan(statements: &[String], driver: Driver) -> ScriptParameterPlan {
+  let mut offset = 0usize;
+  let mut per_statement = Vec::with_capacity(statements.len());
+  let mut all = Vec::new();
+  for statement in statements {
+    let found = find_placeholders_from(statement, driver, offset);
+    offset += found.iter().filter(|placeholder| placeholder.label.starts_with('?')).count();
+    all.extend(found.iter().cloned());
+    per_statement.push(found);
+  }
+  ScriptParameterPlan { fields: parameter_fields(&all), per_statement }
+}
+
+pub fn substitute_script(
+  statements: &[String],
+  per_statement: &[Vec<Placeholder>],
+  values: &HashMap<String, String>,
+) -> Vec<String> {
+  statements
+    .iter()
+    .zip(per_statement.iter())
+    .map(|(sql, placeholders)| substitute(sql, placeholders, values))
+    .collect()
+}
+
+pub fn action_for_script(statements: Vec<String>, bypass: bool, driver: Driver) -> Action {
+  if script_parameter_plan(&statements, driver).fields.is_empty() {
+    Action::QueryScript { statements, confirmed: false, bypass }
+  } else {
+    Action::ShowParameters { sql: statements, bypass, script: true }
   }
 }
 
@@ -313,6 +357,54 @@ mod tests {
   fn action_for_single_query_does_not_prompt_on_postgres_jsonb() {
     let action = action_for_single_query(vec!["select col ? 'k'".into()], false, Driver::Postgres);
     assert!(matches!(action, Action::Query(..)));
+  }
+
+  #[test]
+  fn script_shared_dollar_is_one_field() {
+    let plan = script_parameter_plan(&["select $1;".into(), "select $1;".into()], Driver::Postgres);
+    assert_eq!(plan.fields, ["$1"]);
+    assert_eq!(plan.per_statement.len(), 2);
+  }
+
+  #[test]
+  fn script_questions_number_across_statements() {
+    let plan = script_parameter_plan(&["select ?;".into(), "select ?;".into()], Driver::MySql);
+    assert_eq!(plan.fields, ["?1", "?2"]);
+    assert_eq!(
+      plan
+        .per_statement
+        .iter()
+        .map(|placeholders| placeholders
+          .iter()
+          .map(|placeholder| placeholder.label.as_str())
+          .collect::<Vec<_>>())
+        .collect::<Vec<_>>(),
+      vec![vec!["?1"], vec!["?2"]]
+    );
+  }
+
+  #[test]
+  fn substitute_script_fills_each_statement() {
+    let statements = vec!["select $1;".into(), "select $1, :id;".into()];
+    let plan = script_parameter_plan(&statements, Driver::Postgres);
+    let values: HashMap<String, String> =
+      [("$1".to_owned(), "1".to_owned()), (":id".to_owned(), "2".to_owned())].into();
+    let filled = substitute_script(&statements, &plan.per_statement, &values);
+    assert_eq!(filled, ["select 1;", "select 1, 2;"]);
+  }
+
+  #[test]
+  fn action_for_script_prompts_when_any_statement_has_parameters() {
+    let action =
+      action_for_script(vec!["select 1;".into(), "select $1;".into()], false, Driver::Postgres);
+    assert!(matches!(action, Action::ShowParameters { script: true, bypass: false, .. }));
+  }
+
+  #[test]
+  fn action_for_script_runs_plain_sql() {
+    let statements = vec!["select 1;".into(), "select 2;".into()];
+    let action = action_for_script(statements.clone(), true, Driver::Postgres);
+    assert_eq!(action, Action::QueryScript { statements, confirmed: false, bypass: true });
   }
 
   #[cfg(feature = "oracle")]

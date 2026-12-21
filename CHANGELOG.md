@@ -11,6 +11,11 @@ Fork versions are `{upstream}-dry.N` (for example `0.4.7-dry.1`): fork cut `N` o
 ### Added
 
 - F5 / run-current prompts for `$n` / `?` / `:name` values in a Parameters overlay and runs the substituted SQL ([#15](https://github.com/drydevelopment/rainfrog/issues/15)).
+- F9 / run-buffer (and the execute chooser’s Entire Buffer) opens one Parameters dialog for the script, substitutes per statement, then runs the filled SQL ([#15](https://github.com/drydevelopment/rainfrog/issues/15)).
+
+### Changed
+
+- Parameters overlay pre-fills last values for this session. F7 bypass still tokenizes and prompts before ConfirmBypass ([#15](https://github.com/drydevelopment/rainfrog/issues/15)).
 
 ## [0.4.7-dry.5] - 2026-12-20
 
