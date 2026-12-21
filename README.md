@@ -536,6 +536,8 @@ Vim keybindings in rainfrog can be found at [vim.rs](./src/vim.rs).
 | ----------------- | -------------------------------------- |
 | `F5`, `Ctrl+Enter` | Run the statement under the caret      |
 | `F9`              | Run every statement in the buffer      |
+| `F10`             | Explain the current statement          |
+| `Shift+F10`       | Explain analyze the current statement  |
 | `?`, `F1`         | Help overlay for the focused pane      |
 | `F6`              | Edit query in external editor          |
 | `F7`              | Bypass parser to execute query (cannot rollback, no validation) |
