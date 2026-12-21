@@ -51,6 +51,11 @@ pub enum Action {
     options: Vec<crate::sql_script::ExecuteChoice>,
     bypass: bool,
   },
+  ShowParameters {
+    sql: Vec<String>,
+    bypass: bool,
+    script: bool,
+  },
   QueryScript {
     statements: Vec<String>,
     confirmed: bool,

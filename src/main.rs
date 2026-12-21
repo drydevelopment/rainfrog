@@ -13,6 +13,7 @@ pub mod external_editor;
 pub mod focus;
 pub mod formatter;
 pub mod keyring;
+pub mod parameters;
 pub mod popups;
 pub mod sql_script;
 pub mod tui;

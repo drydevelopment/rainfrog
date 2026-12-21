@@ -128,7 +128,8 @@ fn help_group(action: &Action) -> &'static str {
     | Action::FormatQuery
     | Action::Help
     | Action::Query(..)
-    | Action::QueryScript { .. } => "Run",
+    | Action::QueryScript { .. }
+    | Action::ShowParameters { .. } => "Run",
     Action::ShowDataOutput
     | Action::ShowDataResults
     | Action::PrevResultTab

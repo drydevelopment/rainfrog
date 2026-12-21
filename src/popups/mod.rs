@@ -26,6 +26,7 @@ pub mod execute_chooser;
 pub mod exporting;
 pub mod help;
 pub mod name_favorite;
+pub mod parameters;
 
 // since popups are meant to overlay the entire app and capture
 // all input, we have a payload representing when a popup is exited
@@ -44,6 +45,7 @@ pub enum PopUpPayload {
   NamedFavorite(String, Vec<String>),
   SubmitQuery { query: String, bypass: bool, buffer: bool },
   ConfirmScript { statements: Vec<String>, bypass: bool },
+  SubmitParameters { sql: String, bypass: bool, script: bool },
 }
 
 pub trait PopUp {
