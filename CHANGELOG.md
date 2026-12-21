@@ -8,6 +8,15 @@ Fork versions are `{upstream}-dry.N` (for example `0.4.7-dry.1`): fork cut `N` o
 
 ## [Unreleased]
 
+## [0.4.7-dry.5] - 2026-12-20
+
+Fifth drydevelopment cut, based on upstream 0.4.7. In-repo Grok skills and agents for the Project 1 loop, plus CHANGELOG reminder comments and `theme:*` path labels. No TUI changes.
+
+### Changed
+
+- `/roadmap`, `/fork-issue`, `/fork-pr`, and `/fork-cut` skills plus spawnable `roadmap`, `issue-slicer`, and `fork-pr-reviewer` agents encode the Project 1 loop in-repo ([#30](https://github.com/drydevelopment/rainfrog/pull/30)).
+- PRs that touch `src/`, `README.md`, or `.config/` get a CHANGELOG `[Unreleased]` reminder comment when that section is empty. Path labeler applies `theme:*` only ([#31](https://github.com/drydevelopment/rainfrog/pull/31)).
+
 ## [0.4.7-dry.4] - 2026-12-20
 
 Fourth drydevelopment cut, based on upstream 0.4.7. Result-set tabs (one grid per SELECT) and a command-formatter Broken-pipe fix.
