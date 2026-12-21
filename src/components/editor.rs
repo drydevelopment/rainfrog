@@ -130,7 +130,12 @@ struct Console<'a> {
   pending_format: Option<PendingFormat>,
   format_undo_group: Option<FormatUndoGroup>,
   consumed_format_undo_group: bool,
+  last_submitted_sql: String,
 }
+
+/// User buffers, not execute-append grids: refuse New at the cap instead of dropping the oldest.
+pub const MAX_CONSOLES: usize = 10;
+pub const CONSOLE_CAP_MESSAGE: &str = "Too many consoles (10). Close one first.";
 
 /// Padding and divider for the nested console strip. Matches Query / result tabs.
 const CONSOLE_TAB_PADDING_LEFT: &str = " ";
@@ -160,6 +165,20 @@ fn console_tab_at(tabs_area: Rect, titles: &[impl AsRef<str>], column: u16) -> O
     x = end;
   }
   None
+}
+
+fn sanitize_console_name(raw: &str) -> String {
+  let mut name = String::new();
+  for c in raw.chars() {
+    if c.is_whitespace()
+      || c.is_ascii_whitespace()
+      || (c.is_ascii_punctuation() && c != '_' && c != '-')
+    {
+      continue;
+    }
+    name.push(c);
+  }
+  name
 }
 
 fn next_scratch_name(consoles: &[Console<'_>]) -> String {
@@ -240,6 +259,7 @@ impl<'a> Editor<'a> {
       pending_format: None,
       format_undo_group: None,
       consumed_format_undo_group: false,
+      last_submitted_sql: String::new(),
     }
   }
 
@@ -267,6 +287,12 @@ impl<'a> Editor<'a> {
   }
 
   fn add_console(&mut self) {
+    if self.consoles.len() >= MAX_CONSOLES {
+      if let Some(sender) = &self.command_tx {
+        let _ = sender.send(Action::ConsoleCapReached);
+      }
+      return;
+    }
     let name = next_scratch_name(&self.consoles);
     let mut console = Self::empty_console(name);
     let _ = console.vim_state.register_action_handler(self.command_tx.clone());
@@ -274,6 +300,17 @@ impl<'a> Editor<'a> {
     self.selected = self.consoles.len() - 1;
     self.cursor_style = Mode::Normal.cursor_style();
     self.dismiss_completion_on_switch();
+  }
+
+  fn rename_console(&mut self, index: usize, name: String) {
+    let name = sanitize_console_name(&name);
+    if name.is_empty() || index >= self.consoles.len() {
+      return;
+    }
+    if self.consoles.iter().enumerate().any(|(i, console)| i != index && console.name == name) {
+      return;
+    }
+    self.consoles[index].name = name;
   }
 
   fn close_console(&mut self, index: usize) {
@@ -1206,6 +1243,12 @@ impl Component for Editor<'_> {
       },
       Action::CloseConsole(index) => {
         self.close_console(index);
+      },
+      Action::RenameConsole { index, name } => {
+        self.rename_console(index, name);
+      },
+      Action::RecordConsoleLastRun(sql) => {
+        self.current_mut().last_submitted_sql = sql;
       },
       _ => {},
     }
@@ -2404,5 +2447,60 @@ mod tests {
     editor.update(Action::NewConsole, &state).unwrap();
     let names: Vec<_> = editor.consoles.iter().map(|console| console.name.as_str()).collect();
     assert_eq!(names, vec!["Scratch 2", "Scratch 1"]);
+  }
+
+  #[test]
+  fn rename_rejects_a_duplicate_name() {
+    let mut editor = Editor::new();
+    let state = app_state_with_focus(Focus::Editor);
+    editor.update(Action::NewConsole, &state).unwrap();
+    editor.update(Action::RenameConsole { index: 0, name: "users".into() }, &state).unwrap();
+    editor.update(Action::RenameConsole { index: 1, name: "users".into() }, &state).unwrap();
+    assert_eq!(editor.consoles[0].name, "users");
+    assert_eq!(editor.consoles[1].name, "Scratch 2");
+    editor.update(Action::RenameConsole { index: 1, name: "orders".into() }, &state).unwrap();
+    assert_eq!(editor.consoles[1].name, "orders");
+  }
+
+  #[test]
+  fn consoles_keep_independent_last_run_sql() {
+    let mut editor = Editor::new();
+    let state = app_state_with_focus(Focus::Editor);
+    editor.update(Action::RecordConsoleLastRun("select 1 from users".into()), &state).unwrap();
+    editor.update(Action::NewConsole, &state).unwrap();
+    editor.update(Action::RecordConsoleLastRun("select 2 from orders".into()), &state).unwrap();
+    assert_eq!(editor.consoles[0].last_submitted_sql, "select 1 from users");
+    assert_eq!(editor.consoles[1].last_submitted_sql, "select 2 from orders");
+    editor.update(Action::SelectConsole(0), &state).unwrap();
+    assert_eq!(editor.current().last_submitted_sql, "select 1 from users");
+  }
+
+  #[test]
+  fn new_at_the_cap_does_not_drop_scratch_1() {
+    let mut editor = Editor::new();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    editor.register_action_handler(tx).unwrap();
+    let state = app_state_with_focus(Focus::Editor);
+    for _ in 0..12 {
+      editor.update(Action::NewConsole, &state).unwrap();
+    }
+    assert_eq!(editor.consoles.len(), MAX_CONSOLES);
+    assert_eq!(editor.consoles[0].name, "Scratch 1");
+    assert_eq!(editor.consoles[9].name, "Scratch 10");
+    assert_eq!(editor.selected, 9);
+    assert_eq!(rx.try_recv().unwrap(), Action::ConsoleCapReached);
+  }
+
+  #[test]
+  fn query_to_editor_overwrites_current_console_only() {
+    let mut editor = Editor::new();
+    let state = app_state_with_focus(Focus::Editor);
+    editor.current_mut().textarea.insert_str("select users");
+    editor.update(Action::NewConsole, &state).unwrap();
+    editor.update(Action::QueryToEditor(vec!["select orders".into()]), &state).unwrap();
+    assert_eq!(editor.consoles.len(), 2);
+    assert_eq!(editor.selected, 1);
+    assert_eq!(editor.current().textarea.lines(), &["select orders"]);
+    assert_eq!(editor.consoles[0].textarea.lines(), &["select users"]);
   }
 }

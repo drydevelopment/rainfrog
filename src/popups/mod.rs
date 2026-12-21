@@ -27,6 +27,7 @@ pub mod execute_chooser;
 pub mod exporting;
 pub mod help;
 pub mod name_favorite;
+pub mod rename_console;
 
 // since popups are meant to overlay the entire app and capture
 // all input, we have a payload representing when a popup is exited
@@ -48,6 +49,9 @@ pub enum PopUpPayload {
   SelectConsole(usize),
   NewConsole,
   CloseConsole(usize),
+  RenameConsole { index: usize, current_name: String, names: Vec<String> },
+  RenamedConsole { index: usize, name: String },
+  ConsoleCapReached,
 }
 
 pub trait PopUp {

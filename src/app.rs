@@ -36,7 +36,7 @@ use crate::{
     PopUp, PopUpPayload, confirm_bypass::ConfirmBypass, confirm_export::ConfirmExport,
     confirm_query::ConfirmQuery, confirm_script::ConfirmScript, confirm_tx::ConfirmTx,
     confirm_yank::ConfirmYank, consoles::ConsoleChooser, execute_chooser::ExecuteChooser,
-    exporting::Exporting, help::Help, name_favorite::NameFavorite,
+    exporting::Exporting, help::Help, name_favorite::NameFavorite, rename_console::RenameConsole,
   },
   tui,
   ui::center,
@@ -642,6 +642,14 @@ impl App {
     }));
   }
 
+  fn log_console_cap(&mut self, action_tx: &mpsc::UnboundedSender<Action>) {
+    self
+      .state
+      .execution_log
+      .push(ExecutionLogLine::Separator(crate::components::editor::CONSOLE_CAP_MESSAGE.to_owned()));
+    let _ = action_tx.send(Action::ShowDataOutput);
+  }
+
   fn set_focus(&mut self, focus: Focus) {
     self.state.focus = focus;
     if focus != Focus::PopUp {
@@ -929,6 +937,16 @@ impl App {
                   action_tx.send(Action::CloseConsole(index))?;
                   self.set_focus(Focus::Editor);
                 },
+                Some(PopUpPayload::RenameConsole { index, current_name, names }) => {
+                  self.set_popup(Box::new(RenameConsole::new(index, current_name, names)));
+                },
+                Some(PopUpPayload::RenamedConsole { index, name }) => {
+                  action_tx.send(Action::RenameConsole { index, name })?;
+                  self.set_focus(Focus::Editor);
+                },
+                Some(PopUpPayload::ConsoleCapReached) => {
+                  self.log_console_cap(&action_tx);
+                },
                 Some(PopUpPayload::CommitTx) => {
                   let response = database.commit_tx().await?;
                   self.state.last_query_end = Some(chrono::Utc::now());
@@ -1103,6 +1121,9 @@ impl App {
               },
             }
           },
+          Action::ConsoleCapReached => {
+            self.log_console_cap(&action_tx);
+          },
           Action::ShowExecuteChooser { options, bypass } => {
             self.set_popup(Box::new(ExecuteChooser::new(options.clone(), *bypass)));
           },
@@ -1129,6 +1150,7 @@ impl App {
               break 'script_action;
             }
             self.add_to_history(statements.clone());
+            action_tx.send(Action::RecordConsoleLastRun(statements.join("\n")))?;
             if *bypass && !confirmed {
               self.set_popup(Box::new(ConfirmScript::new(
                 statements.clone(),
@@ -1180,6 +1202,7 @@ impl App {
               break 'query_action;
             }
             self.last_submitted_sql = query_string.clone();
+            action_tx.send(Action::RecordConsoleLastRun(query_string.clone()))?;
             self.add_to_history(query_lines.clone());
             if *bypass && !confirmed {
               log::warn!("Bypassing parser");

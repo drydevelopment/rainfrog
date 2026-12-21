@@ -11,6 +11,7 @@ Fork versions are `{upstream}-dry.N` (for example `0.4.7-dry.1`): fork cut `N` o
 ### Added
 
 - Scratch consoles in the Query editor: F2 opens a list to switch, create, or close buffers. A nested tab strip appears when more than one console is open.
+- Rename a console with `r` in the F2 list (unique names). Each console remembers the last SQL it submitted. New is refused at 10 consoles.
 
 ## [0.4.7-dry.5] - 2026-12-20
 
