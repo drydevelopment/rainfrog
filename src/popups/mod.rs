@@ -22,6 +22,7 @@ pub mod confirm_query;
 pub mod confirm_script;
 pub mod confirm_tx;
 pub mod confirm_yank;
+pub mod consoles;
 pub mod execute_chooser;
 pub mod exporting;
 pub mod help;
@@ -44,6 +45,9 @@ pub enum PopUpPayload {
   NamedFavorite(String, Vec<String>),
   SubmitQuery { query: String, bypass: bool, buffer: bool },
   ConfirmScript { statements: Vec<String>, bypass: bool },
+  SelectConsole(usize),
+  NewConsole,
+  CloseConsole(usize),
 }
 
 pub trait PopUp {

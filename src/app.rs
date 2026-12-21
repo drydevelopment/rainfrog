@@ -35,8 +35,8 @@ use crate::{
   popups::{
     PopUp, PopUpPayload, confirm_bypass::ConfirmBypass, confirm_export::ConfirmExport,
     confirm_query::ConfirmQuery, confirm_script::ConfirmScript, confirm_tx::ConfirmTx,
-    confirm_yank::ConfirmYank, execute_chooser::ExecuteChooser, exporting::Exporting, help::Help,
-    name_favorite::NameFavorite,
+    confirm_yank::ConfirmYank, consoles::ConsoleChooser, execute_chooser::ExecuteChooser,
+    exporting::Exporting, help::Help, name_favorite::NameFavorite,
   },
   tui,
   ui::center,
@@ -917,6 +917,18 @@ impl App {
                   self.state.favorites.add_entry(name, query_lines);
                   self.set_focus(Focus::Editor);
                 },
+                Some(PopUpPayload::SelectConsole(index)) => {
+                  action_tx.send(Action::SelectConsole(index))?;
+                  self.set_focus(Focus::Editor);
+                },
+                Some(PopUpPayload::NewConsole) => {
+                  action_tx.send(Action::NewConsole)?;
+                  self.set_focus(Focus::Editor);
+                },
+                Some(PopUpPayload::CloseConsole(index)) => {
+                  action_tx.send(Action::CloseConsole(index))?;
+                  self.set_focus(Focus::Editor);
+                },
                 Some(PopUpPayload::CommitTx) => {
                   let response = database.commit_tx().await?;
                   self.state.last_query_end = Some(chrono::Utc::now());
@@ -1093,6 +1105,9 @@ impl App {
           },
           Action::ShowExecuteChooser { options, bypass } => {
             self.set_popup(Box::new(ExecuteChooser::new(options.clone(), *bypass)));
+          },
+          Action::OpenConsoleChooser { names, selected } => {
+            self.set_popup(Box::new(ConsoleChooser::new(names.clone(), *selected)));
           },
           Action::Help => {
             if self.help_open {

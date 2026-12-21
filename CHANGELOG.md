@@ -8,6 +8,10 @@ Fork versions are `{upstream}-dry.N` (for example `0.4.7-dry.1`): fork cut `N` o
 
 ## [Unreleased]
 
+### Added
+
+- Scratch consoles in the Query editor: F2 opens a list to switch, create, or close buffers. A nested tab strip appears when more than one console is open.
+
 ## [0.4.7-dry.5] - 2026-12-20
 
 Fifth drydevelopment cut, based on upstream 0.4.7. In-repo Grok skills and agents for the Project 1 loop, plus CHANGELOG reminder comments and `theme:*` path labels. No TUI changes.

@@ -51,6 +51,14 @@ pub enum Action {
     options: Vec<crate::sql_script::ExecuteChoice>,
     bypass: bool,
   },
+  ShowConsoleChooser, // keybinding unit action (TOML: "ShowConsoleChooser")
+  OpenConsoleChooser {
+    names: Vec<String>,
+    selected: usize,
+  }, // Editor → App (not bindable)
+  SelectConsole(usize),
+  NewConsole,
+  CloseConsole(usize),
   QueryScript {
     statements: Vec<String>,
     confirmed: bool,
@@ -131,6 +139,7 @@ impl Action {
       Action::CloseResultTab => "Close result".to_owned(),
       Action::ClearExecutionLog => "Clear Output".to_owned(),
       Action::RequestExternalEditor => "External editor".to_owned(),
+      Action::ShowConsoleChooser => "Consoles".to_owned(),
       Action::Quit => "Quit".to_owned(),
       Action::LoadMenu => "Reload Schema".to_owned(),
       Action::TriggerCompletion => "Complete".to_owned(),
