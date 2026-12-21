@@ -170,6 +170,13 @@ fn help_lines(focus: Focus, config: &Config) -> Vec<String> {
     lines.push("  j/k move by line; J joins; p pastes after, P before".to_owned());
     lines.push("  Insert: ESC normal. F1 opens Help (`?` inserts a question mark).".to_owned());
   }
+  if focus == Focus::Data {
+    lines.push(String::new());
+    lines.push("Export".to_owned());
+    lines
+      .push("  P  CSV or JSON of the selected grid; h in the chooser toggles headers".to_owned());
+    lines.push("  Hang confirm only at 10,000+ rows. y/Y still copy to the clipboard.".to_owned());
+  }
   lines
 }
 
@@ -193,6 +200,18 @@ mod tests {
     assert!(!body.contains("SubmitEditorQuery"));
     assert!(!body.contains("src/vim.rs"));
     assert!(body.contains("  h j k l"));
+  }
+
+  #[test]
+  fn results_help_documents_csv_json_export() {
+    let config: Config = toml::from_str(default_config_contents()).unwrap();
+    let help = Help::new(Focus::Data, &config);
+    let body = help.lines.join("\n");
+    assert!(body.contains("Results"));
+    assert!(body.contains("Export"));
+    assert!(body.contains("  P  CSV or JSON"));
+    assert!(body.contains("headers"));
+    assert!(body.contains("10,000"));
   }
 
   #[test]
