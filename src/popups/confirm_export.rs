@@ -1,15 +1,17 @@
 use crossterm::event::KeyCode;
 
 use super::{PopUp, PopUpPayload};
+use crate::action::ExportFormat;
 
 #[derive(Debug)]
 pub struct ConfirmExport {
   row_count: i64,
+  format: ExportFormat,
 }
 
 impl ConfirmExport {
-  pub fn new(row_count: i64) -> Self {
-    Self { row_count }
+  pub fn new(row_count: i64, format: ExportFormat) -> Self {
+    Self { row_count, format }
   }
 }
 
@@ -20,8 +22,12 @@ impl PopUp for ConfirmExport {
     app_state: &mut crate::app::AppState,
   ) -> color_eyre::eyre::Result<Option<PopUpPayload>> {
     match key.code {
-      KeyCode::Char('Y') => Ok(Some(PopUpPayload::ConfirmExport(true))),
-      KeyCode::Char('N') | KeyCode::Esc => Ok(Some(PopUpPayload::ConfirmExport(false))),
+      KeyCode::Char('Y') => {
+        Ok(Some(PopUpPayload::ConfirmExport { confirmed: true, format: self.format }))
+      },
+      KeyCode::Char('N') | KeyCode::Esc => {
+        Ok(Some(PopUpPayload::ConfirmExport { confirmed: false, format: self.format }))
+      },
       _ => Ok(None),
     }
   }
