@@ -1,0 +1,23 @@
+name: Labeler
+
+# Path → theme:* only. Never apply type:epic, type:slice, or cut:*.
+# Does not write Project 1.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  label:
+    name: Labeler
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    steps:
+      - uses: actions/labeler@v5
+        with:
+          configuration-path: .github/labeler.yml
+          repo-token: ${{ github.token }}
