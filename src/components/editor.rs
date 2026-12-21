@@ -1058,6 +1058,7 @@ impl Component for Editor<'_> {
     }
     self.drain_completion_responses();
     self.current_mut().consumed_format_undo_group = false;
+    let selected_before = self.selected;
     let before = self.current().textarea.lines().to_vec();
     let cursor_before = self.current().textarea.cursor();
     if let Some(Event::Paste(text)) = event {
@@ -1068,6 +1069,9 @@ impl Component for Editor<'_> {
       let input = Input::from(key);
       self.transition_vim_state(input, app_state)?;
     };
+    if self.selected != selected_before {
+      return Ok(None);
+    }
     let lines_changed = self.current().textarea.lines() != before;
     let consumed_group = self.current().consumed_format_undo_group;
     let insert_mode = self.current().vim_state.mode == Mode::Insert;
@@ -2356,6 +2360,39 @@ mod tests {
     editor.handle_mouse_events(mouse_up(column, strip.y), &state).unwrap();
     assert_eq!(editor.selected, 0);
     assert_eq!(editor.current().name, "Scratch 1");
+  }
+
+  #[test]
+  fn clicking_console_strip_does_not_clear_the_other_console_format_undo() {
+    let mut editor = Editor::new();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    editor.register_action_handler(tx).unwrap();
+    let state = app_state_with_focus(Focus::Editor);
+    editor.update(Action::NewConsole, &state).unwrap();
+    editor.current_mut().textarea = TextArea::from(["select a,b from t"]);
+    let original = editor.current().textarea.lines().to_vec();
+    format_and_apply(&mut editor, &mut rx, vec!["SELECT".into(), "  a,".into(), "  b".into()]);
+    assert_ne!(editor.current().textarea.lines(), original);
+
+    let mut terminal = Terminal::new(TestBackend::new(50, 8)).unwrap();
+    terminal.draw(|frame| editor.draw(frame, frame.area(), &state).unwrap()).unwrap();
+    let strip = editor.tab_strip.expect("strip visible with two consoles");
+    let buf = terminal.backend().buffer();
+    let mut column = strip.x;
+    for x in strip.x..strip.right() {
+      if buf[(x, strip.y)].symbol() == "1" {
+        column = x;
+        break;
+      }
+    }
+    editor
+      .handle_events(Some(Event::Mouse(mouse_up(column, strip.y))), Vec::new(), &state)
+      .unwrap();
+    assert_eq!(editor.selected, 0);
+
+    editor.update(Action::SelectConsole(1), &state).unwrap();
+    editor.transition_vim_state(char_input('u'), &state).unwrap();
+    assert_eq!(editor.current().textarea.lines(), original);
   }
 
   #[test]
