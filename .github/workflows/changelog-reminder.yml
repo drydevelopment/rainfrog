@@ -1,0 +1,62 @@
+name: CHANGELOG reminder
+
+# Comment-only. Never fail a required check. Does not write Project 1.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  remind:
+    name: CHANGELOG reminder
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Comment if user-facing files lack Unreleased bullets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          set -euo pipefail
+          MARKER='<!-- changelog-reminder -->'
+          paths=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/pulls/${PR}/files" --jq '.[].filename')
+          user_facing=0
+          while IFS= read -r p; do
+            [ -z "$p" ] && continue
+            case "$p" in
+              src/*|README.md|.config/*) user_facing=1 ;;
+            esac
+          done <<< "$paths"
+          if [ "$user_facing" -eq 0 ]; then
+            echo "No user-facing paths; skip"
+            exit 0
+          fi
+          python3 - <<'PY'
+          from pathlib import Path
+          text = Path("CHANGELOG.md").read_text()
+          start = text.find("## [Unreleased]")
+          if start < 0:
+              Path("/tmp/changelog-unreleased-empty").write_text("1")
+              raise SystemExit(0)
+          rest = text[start + len("## [Unreleased]"):]
+          nxt = rest.find("\n## [")
+          section = rest if nxt < 0 else rest[:nxt]
+          has_bullet = any(line.lstrip().startswith("- ") for line in section.splitlines())
+          Path("/tmp/changelog-unreleased-empty").write_text("0" if has_bullet else "1")
+          PY
+          if [ "$(cat /tmp/changelog-unreleased-empty)" != "1" ]; then
+            echo "Unreleased has bullets; skip"
+            exit 0
+          fi
+          if gh api --paginate "repos/${GITHUB_REPOSITORY}/issues/${PR}/comments" --jq '.[].body' | grep -Fq "$MARKER"; then
+            echo "Reminder already posted"
+            exit 0
+          fi
+          gh pr comment "$PR" --body "${MARKER}
+          This PR looks user-facing (\`src/\`, \`README.md\`, or \`.config/\`) but \`CHANGELOG.md\` \`## [Unreleased]\` has no bullets. Fork convention: add the note in this PR (see AGENTS.md). This is a reminder, not a required check."

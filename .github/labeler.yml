@@ -1,0 +1,42 @@
+# actions/labeler v5 schema. Keys are repo labels; quote names that contain ':'.
+# theme:* only — never type:epic, type:slice, or cut:*.
+
+"theme:agents":
+  - changed-files:
+      - any-glob-to-any-file:
+          - ".grok/**"
+          - ".github/ISSUE_TEMPLATE/**"
+          - ".github/labeler.yml"
+          - ".github/workflows/changelog-reminder.yml"
+          - ".github/workflows/labeler.yml"
+
+"theme:vim":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "src/vim.rs"
+
+"theme:datagrip":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "src/components/data.rs"
+
+"theme:tui":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "src/popups/help.rs"
+          - "src/ui.rs"
+          - "src/focus.rs"
+
+"theme:connections":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "src/database/**"
+          - "src/keyring.rs"
+          - "src/keyring/**"
+
+"theme:upstream":
+  - changed-files:
+      - any-glob-to-any-file:
+          - "docs/fork-releases.md"
+          - ".github/workflows/ci.yml"
+          - ".github/workflows/cd.yml"
