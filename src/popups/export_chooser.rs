@@ -13,11 +13,12 @@ const OPTIONS: [ExportFormat; 2] = [ExportFormat::CSV, ExportFormat::JSON];
 pub struct ExportChooser {
   row_count: i64,
   selected: usize,
+  headers: bool,
 }
 
 impl ExportChooser {
   pub fn new(row_count: i64) -> Self {
-    Self { row_count, selected: 0 }
+    Self { row_count, selected: 0, headers: true }
   }
 
   fn selected_format(&self) -> ExportFormat {
@@ -40,9 +41,14 @@ impl PopUp for ExportChooser {
         self.selected = self.selected.checked_sub(1).unwrap_or(OPTIONS.len() - 1);
         Ok(None)
       },
+      KeyCode::Char('h') | KeyCode::Char('H') => {
+        self.headers = !self.headers;
+        Ok(None)
+      },
       KeyCode::Enter => Ok(Some(PopUpPayload::ChooseExport {
         format: self.selected_format(),
         row_count: self.row_count,
+        headers: self.headers,
       })),
       KeyCode::Esc => Ok(Some(PopUpPayload::Cancel)),
       _ => Ok(None),
@@ -69,7 +75,8 @@ impl PopUp for ExportChooser {
   }
 
   fn get_actions_text(&self, _app_state: &crate::app::AppState) -> String {
-    "J/K move  ENTER export  ESC cancel".to_owned()
+    let headers = if self.headers { "on" } else { "off" };
+    format!("H headers {headers}  J/K move  ENTER export  ESC cancel")
   }
 
   fn get_title(&self) -> &'static str {
@@ -103,8 +110,12 @@ mod tests {
     let mut state = app_state_with_focus(Focus::PopUp);
     let payload = chooser.handle_key_events(KeyEvent::from(KeyCode::Enter), &mut state).unwrap();
     match payload {
-      Some(PopUpPayload::ChooseExport { format: ExportFormat::CSV, row_count: 3 }) => {},
-      Some(PopUpPayload::ChooseExport { .. }) => panic!("expected CSV export"),
+      Some(PopUpPayload::ChooseExport {
+        format: ExportFormat::CSV,
+        row_count: 3,
+        headers: true,
+      }) => {},
+      Some(PopUpPayload::ChooseExport { .. }) => panic!("expected CSV export with headers on"),
       Some(_) => panic!("expected ChooseExport"),
       None => panic!("expected a payload"),
     }
@@ -117,8 +128,12 @@ mod tests {
     chooser.handle_key_events(KeyEvent::from(KeyCode::Char('j')), &mut state).unwrap();
     let payload = chooser.handle_key_events(KeyEvent::from(KeyCode::Enter), &mut state).unwrap();
     match payload {
-      Some(PopUpPayload::ChooseExport { format: ExportFormat::JSON, row_count: 8 }) => {},
-      Some(PopUpPayload::ChooseExport { .. }) => panic!("expected JSON export"),
+      Some(PopUpPayload::ChooseExport {
+        format: ExportFormat::JSON,
+        row_count: 8,
+        headers: true,
+      }) => {},
+      Some(PopUpPayload::ChooseExport { .. }) => panic!("expected JSON export with headers on"),
       Some(_) => panic!("expected ChooseExport"),
       None => panic!("expected a payload"),
     }
@@ -135,5 +150,21 @@ mod tests {
   #[test]
   fn title_is_export() {
     assert_eq!(ExportChooser::new(1).get_title(), " Export ");
+  }
+
+  #[test]
+  fn h_toggles_headers_off() {
+    let mut chooser = ExportChooser::new(2);
+    let mut state = app_state_with_focus(Focus::PopUp);
+    assert!(chooser.get_actions_text(&state).contains("headers on"));
+    chooser.handle_key_events(KeyEvent::from(KeyCode::Char('h')), &mut state).unwrap();
+    assert!(chooser.get_actions_text(&state).contains("headers off"));
+    let payload = chooser.handle_key_events(KeyEvent::from(KeyCode::Enter), &mut state).unwrap();
+    match payload {
+      Some(PopUpPayload::ChooseExport { headers: false, format: ExportFormat::CSV, .. }) => {},
+      Some(PopUpPayload::ChooseExport { .. }) => panic!("expected headers off"),
+      Some(_) => panic!("expected ChooseExport"),
+      None => panic!("expected a payload"),
+    }
   }
 }

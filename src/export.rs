@@ -6,6 +6,13 @@ use crate::{
   database::{Rows, header_to_vec},
 };
 
+/// Hang-confirm only at this many rows or more. Smaller grids write immediately.
+pub const EXPORT_CONFIRM_ROWS: i64 = 10_000;
+
+pub fn export_needs_confirm(row_count: i64) -> bool {
+  row_count >= EXPORT_CONFIRM_ROWS
+}
+
 pub fn export_extension(format: ExportFormat) -> &'static str {
   match format {
     ExportFormat::CSV => "csv",
@@ -135,5 +142,40 @@ mod tests {
   fn extension_matches_format() {
     assert_eq!(export_extension(ExportFormat::CSV), "csv");
     assert_eq!(export_extension(ExportFormat::JSON), "json");
+  }
+
+  #[test]
+  fn csv_headers_off_skips_the_header_row() {
+    let text = String::from_utf8(export_rows(&grid(), ExportFormat::CSV, false).unwrap()).unwrap();
+    let first = text.lines().next().expect("csv should have a data row");
+    assert!(!first.contains("id"), "{first}");
+    assert!(!first.contains("note"), "{first}");
+    assert!(first.starts_with('1'), "{first}");
+  }
+
+  #[test]
+  fn json_headers_off_is_an_array_of_arrays() {
+    let value: Value =
+      serde_json::from_slice(&export_rows(&grid(), ExportFormat::JSON, false).unwrap()).unwrap();
+    assert_eq!(value, serde_json::json!([["1", "hello, \"world\""], ["2", "café 日本語"]]));
+  }
+
+  #[test]
+  fn empty_grid_headers_off_is_empty_csv_and_empty_json_array() {
+    let csv =
+      String::from_utf8(export_rows(&empty_grid(), ExportFormat::CSV, false).unwrap()).unwrap();
+    assert!(!csv.contains("id"));
+    let json: Value =
+      serde_json::from_slice(&export_rows(&empty_grid(), ExportFormat::JSON, false).unwrap())
+        .unwrap();
+    assert_eq!(json, serde_json::json!([]));
+  }
+
+  #[test]
+  fn hang_confirm_starts_at_ten_thousand_rows() {
+    assert!(!export_needs_confirm(0));
+    assert!(!export_needs_confirm(9_999));
+    assert!(export_needs_confirm(10_000));
+    assert!(export_needs_confirm(10_001));
   }
 }

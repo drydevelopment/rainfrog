@@ -966,7 +966,7 @@ impl Component for Data<'_> {
           self.close_selected_result_tab();
         }
       },
-      Action::ExportData(format) => {
+      Action::ExportData(format, headers) => {
         let rows = if self.should_show_overlay() {
           None
         } else {
@@ -985,7 +985,7 @@ impl Component for Data<'_> {
           chrono::Utc::now().timestamp(),
           export_extension(format)
         );
-        let bytes = export_rows(rows, format, true)?;
+        let bytes = export_rows(rows, format, headers)?;
         let dir = get_export_dir();
         std::fs::create_dir_all(&dir)?;
         std::fs::write(dir.join(name), bytes)?;

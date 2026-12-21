@@ -12,6 +12,10 @@ Fork versions are `{upstream}-dry.N` (for example `0.4.7-dry.1`): fork cut `N` o
 
 - `P` exports the current result grid as CSV or JSON (format chooser) ([#14](https://github.com/drydevelopment/rainfrog/issues/14)).
 
+### Changed
+
+- Export headers can be turned off with `h` in the chooser; hang confirm only at 10,000+ rows ([#14](https://github.com/drydevelopment/rainfrog/issues/14)).
+
 ## [0.4.7-dry.5] - 2026-12-20
 
 Fifth drydevelopment cut, based on upstream 0.4.7. In-repo Grok skills and agents for the Project 1 loop, plus CHANGELOG reminder comments and `theme:*` path labels. No TUI changes.
