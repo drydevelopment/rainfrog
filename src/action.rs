@@ -25,9 +25,16 @@ pub struct MenuTarget {
   pub kind: MenuItemKind,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Display, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Display, Deserialize)]
 pub enum ExportFormat {
   CSV,
+  JSON,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExplainWrapMode {
+  Plan,
+  Analyze,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Display, Deserialize)]
@@ -47,9 +54,21 @@ pub enum Action {
   SubmitEditorQuery,
   SubmitEditorQueryBypassParser,
   SubmitEditorBuffer,
+  ExplainEditorQuery,
+  ExplainAnalyzeEditorQuery,
   ShowExecuteChooser {
     options: Vec<crate::sql_script::ExecuteChoice>,
     bypass: bool,
+    wrap: Option<ExplainWrapMode>,
+  },
+  ExplainUnsupported {
+    sql: String,
+    reason: String,
+  },
+  ShowParameters {
+    sql: Vec<String>,
+    bypass: bool,
+    script: bool,
   },
   ShowConsoleChooser, // keybinding unit action (TOML: "ShowConsoleChooser")
   OpenConsoleChooser {
@@ -110,7 +129,7 @@ pub enum Action {
   LoadMenu,
   CopyData(String),
   RequestExportData(i64),
-  ExportData(ExportFormat),
+  ExportData(ExportFormat, bool), // (format, headers)
   ExportDataFinished,
   RequestYankAll(i64),
   YankAll,
@@ -125,6 +144,8 @@ impl Action {
       Action::SubmitEditorQuery => "Run current".to_owned(),
       Action::SubmitEditorQueryBypassParser => "Run without parser".to_owned(),
       Action::SubmitEditorBuffer => "Run buffer".to_owned(),
+      Action::ExplainEditorQuery => "Explain plan".to_owned(),
+      Action::ExplainAnalyzeEditorQuery => "Explain analyze".to_owned(),
       Action::FormatQuery => "Format".to_owned(),
       Action::AbortQuery => "Abort".to_owned(),
       Action::Help => "Help".to_owned(),

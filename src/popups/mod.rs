@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use color_eyre::eyre::Result;
 use crossterm::event::KeyEvent;
 use ratatui::{
@@ -24,9 +26,11 @@ pub mod confirm_tx;
 pub mod confirm_yank;
 pub mod consoles;
 pub mod execute_chooser;
+pub mod export_chooser;
 pub mod exporting;
 pub mod help;
 pub mod name_favorite;
+pub mod parameters;
 pub mod rename_console;
 
 // since popups are meant to overlay the entire app and capture
@@ -41,16 +45,46 @@ pub enum PopUpPayload {
   RollbackTx,
   ConfirmQuery(String),
   ConfirmBypass(String),
-  ConfirmExport(bool),
+  ConfirmExport {
+    confirmed: bool,
+    format: crate::action::ExportFormat,
+    headers: bool,
+  },
   ConfirmYank(bool),
   NamedFavorite(String, Vec<String>),
-  SubmitQuery { query: String, bypass: bool, buffer: bool },
-  ConfirmScript { statements: Vec<String>, bypass: bool },
+  SubmitQuery {
+    query: String,
+    bypass: bool,
+    buffer: bool,
+    wrap: Option<crate::action::ExplainWrapMode>,
+  },
+  ConfirmScript {
+    statements: Vec<String>,
+    bypass: bool,
+  },
+  SubmitParameters {
+    statements: Vec<String>,
+    values: HashMap<String, String>,
+    bypass: bool,
+    script: bool,
+  },
+  ChooseExport {
+    format: crate::action::ExportFormat,
+    row_count: i64,
+    headers: bool,
+  },
   SelectConsole(usize),
   NewConsole,
   CloseConsole(usize),
-  RenameConsole { index: usize, current_name: String, names: Vec<String> },
-  RenamedConsole { index: usize, name: String },
+  RenameConsole {
+    index: usize,
+    current_name: String,
+    names: Vec<String>,
+  },
+  RenamedConsole {
+    index: usize,
+    name: String,
+  },
   ConsoleCapReached,
 }
 
