@@ -16,7 +16,7 @@ use tokio::sync::mpsc::{self};
 use unicode_width::UnicodeWidthStr;
 
 use crate::{
-  action::{Action, ExportFormat, MenuItemKind, MenuPreview},
+  action::{Action, ExportFormat, MenuItemKind, MenuPreview, MenuTarget},
   cli::{Cli, Driver},
   completion::{CompletionCoordinator, CompletionDatabaseEvent},
   components::{
@@ -1218,44 +1218,10 @@ impl App {
             },
           },
           Action::MenuPreview(preview_type, target) => {
-            let preview_query = match preview_type {
-              MenuPreview::Rows => match target.kind {
-                MenuItemKind::Function => {
-                  "select 'Row preview is not available for functions' as message".to_owned()
-                },
-                _ => database.preview_rows_query(target.schema.as_str(), target.name.as_str()),
-              },
-              MenuPreview::Columns => {
-                database.preview_columns_query(target.schema.as_str(), target.name.as_str())
-              },
-              MenuPreview::Constraints => {
-                database.preview_constraints_query(target.schema.as_str(), target.name.as_str())
-              },
-              MenuPreview::Indexes => {
-                database.preview_indexes_query(target.schema.as_str(), target.name.as_str())
-              },
-              MenuPreview::Policies => {
-                database.preview_policies_query(target.schema.as_str(), target.name.as_str())
-              },
-              MenuPreview::Definition => match target.kind {
-                MenuItemKind::View { materialized } => database.preview_view_definition_query(
-                  target.schema.as_str(),
-                  target.name.as_str(),
-                  materialized,
-                ),
-                MenuItemKind::Function => database
-                  .preview_function_definition_query(target.schema.as_str(), target.name.as_str()),
-                MenuItemKind::Table => {
-                  "select 'Definition preview is only available for views' as message".to_owned()
-                },
-              },
-            };
-            action_tx.send(Action::QueryToEditor(
-              preview_query.clone().split('\n').map(|s| s.trim().to_string()).collect(),
-            ))?;
-            action_tx.send(Action::FocusEditor)?;
-            action_tx.send(Action::FocusMenu)?;
-            action_tx.send(Action::Query(vec![preview_query.clone()], false, false))?;
+            let preview_query = menu_preview_sql(database.as_ref(), preview_type, target);
+            for next in menu_preview_actions(preview_query) {
+              action_tx.send(next)?;
+            }
           },
 
           Action::RequestSaveFavorite(query_lines) => {
@@ -1490,6 +1456,52 @@ impl App {
   }
 }
 
+fn menu_preview_sql(
+  database: &dyn Database,
+  preview_type: &MenuPreview,
+  target: &MenuTarget,
+) -> String {
+  match preview_type {
+    MenuPreview::Rows => match target.kind {
+      MenuItemKind::Function => {
+        "select 'Row preview is not available for functions' as message".to_owned()
+      },
+      _ => database.preview_rows_query(target.schema.as_str(), target.name.as_str()),
+    },
+    MenuPreview::Columns => {
+      database.preview_columns_query(target.schema.as_str(), target.name.as_str())
+    },
+    MenuPreview::Constraints => {
+      database.preview_constraints_query(target.schema.as_str(), target.name.as_str())
+    },
+    MenuPreview::Indexes => {
+      database.preview_indexes_query(target.schema.as_str(), target.name.as_str())
+    },
+    MenuPreview::Policies => {
+      database.preview_policies_query(target.schema.as_str(), target.name.as_str())
+    },
+    MenuPreview::Definition => match target.kind {
+      MenuItemKind::View { materialized } => database.preview_view_definition_query(
+        target.schema.as_str(),
+        target.name.as_str(),
+        materialized,
+      ),
+      MenuItemKind::Function => {
+        database.preview_function_definition_query(target.schema.as_str(), target.name.as_str())
+      },
+      MenuItemKind::Table => {
+        database.preview_table_definition_query(target.schema.as_str(), target.name.as_str())
+      },
+    },
+  }
+}
+
+/// Schema inspect runs into Results and stays on the menu. It must not replace
+/// the query editor (`QueryToEditor` / `FocusEditor`).
+fn menu_preview_actions(sql: String) -> Vec<Action> {
+  vec![Action::FocusMenu, Action::Query(vec![sql], false, false)]
+}
+
 #[cfg(test)]
 mod tests {
   use pretty_assertions::assert_eq;
@@ -1528,6 +1540,22 @@ mod tests {
       help_open: false,
       script_added_result_tab: false,
     }
+  }
+
+  #[test]
+  fn menu_preview_does_not_replace_the_query_editor() {
+    let target =
+      MenuTarget { schema: "public".into(), name: "users".into(), kind: MenuItemKind::Table };
+    let sql = menu_preview_sql(&database::PostgresDriver::new(), &MenuPreview::Rows, &target);
+    let actions = menu_preview_actions(sql.clone());
+    assert!(actions.iter().all(|action| !matches!(action, Action::QueryToEditor(_))));
+    assert!(!actions.iter().any(|action| matches!(action, Action::FocusEditor)));
+    assert_eq!(actions, vec![Action::FocusMenu, Action::Query(vec![sql], false, false)]);
+
+    let definition =
+      menu_preview_sql(&database::PostgresDriver::new(), &MenuPreview::Definition, &target);
+    assert!(definition.to_ascii_lowercase().contains("create table"));
+    assert!(!definition.contains("only available for views"));
   }
 
   #[test]
