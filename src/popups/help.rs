@@ -168,6 +168,16 @@ fn help_lines(focus: Focus, config: &Config) -> Vec<String> {
   }
   if focus == Focus::Editor {
     lines.push(String::new());
+    lines.push("Parameters".to_owned());
+    lines.push(
+      "  F5 / F9 / F7 open Parameters when the SQL has $n, ?, or :name placeholders.".to_owned(),
+    );
+    lines.push(
+      "  Values are SQL fragments ('text', 42, NULL, now()). Last values stay in memory this session."
+        .to_owned(),
+    );
+    lines.push("  TAB / arrows move fields; j/k insert. ESC cancels.".to_owned());
+    lines.push(String::new());
     lines.push("Vim".to_owned());
     lines.push("  h j k l  motions; w/b/e words; V visual-line; yy/dd/p yank/cut/put".to_owned());
     lines.push("  j/k move by line; J joins; p pastes after, P before".to_owned());
@@ -200,6 +210,9 @@ mod tests {
     assert!(body.contains("Run current"));
     assert!(body.contains("F5"));
     assert!(body.contains("CTRL + ENTER"));
+    assert!(body.contains("Parameters"));
+    assert!(body.contains("$n"));
+    assert!(body.contains("SQL fragments"));
     assert!(body.contains("Explain plan"));
     assert!(body.contains("Explain analyze"));
     assert!(body.contains("F10"));

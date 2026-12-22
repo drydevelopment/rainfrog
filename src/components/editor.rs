@@ -1830,6 +1830,12 @@ mod tests {
     let rendered: String =
       terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect();
     assert!(rendered.contains("F5"), "empty editor should hint F5: {rendered}");
+    assert!(rendered.contains("F9"), "empty editor should hint F9: {rendered}");
+    assert!(rendered.contains("F8"), "empty editor should hint F8: {rendered}");
+    assert!(
+      !rendered.contains("Parameters"),
+      "Parameters belongs in Help, not the empty-editor strip: {rendered}"
+    );
     editor.textarea.insert_str("select 1");
     terminal.draw(|frame| editor.draw(frame, frame.area(), &state).unwrap()).unwrap();
     let rendered: String =
