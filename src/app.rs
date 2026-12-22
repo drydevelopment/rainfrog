@@ -407,10 +407,15 @@ fn footer_help_parts(
           actions.push(hint);
         }
       },
-      Focus::Menu => actions.push(FooterAction {
-        keys: "ENTER".to_owned(),
-        label: "Preview  / Search  D DDL  R Reload".to_owned(),
-      }),
+      Focus::Menu => {
+        actions.push(FooterAction {
+          keys: "ENTER".to_owned(),
+          label: "Preview  / Search  D DDL  R Reload".to_owned(),
+        });
+        if let Some(hint) = footer_action(config, focus, &Action::FocusConnections, "Connections") {
+          actions.push(hint);
+        }
+      },
       Focus::Data => {
         if status == Some("Output") {
           if let Some(hint) = footer_action(config, focus, &Action::ShowDataResults, "Results") {
@@ -2081,6 +2086,10 @@ mod tests {
     let abort = footer_help_text(&config, Focus::Editor, true, "", Some("NORMAL"));
     assert!(abort.contains("Abort"));
     assert!(!abort.contains("Abort") || abort.matches("Abort").count() == 1);
+    let menu = footer_help_text(&config, Focus::Menu, false, "", None);
+    assert!(menu.contains("Preview"));
+    assert!(menu.contains("F4"));
+    assert!(menu.contains("Connections"));
     let results = footer_help_text(&config, Focus::Data, false, "", Some("Results"));
     assert!(results.contains("Output"));
     assert!(results.contains("P Export"));

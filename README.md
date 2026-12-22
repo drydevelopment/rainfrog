@@ -449,7 +449,11 @@ used for the current connection only.
 Pass `--reenter-password` (or `-R`) to revoke a saved keychain password before
 being prompted to enter and optionally save its replacement.
 
-future plans for database connections include switching database without having to restart rainfrog.
+Named `[db]` profiles appear as a Connections list at the top of Schema. Enter
+or click a different name reconnects without restarting: Schema reloads, Results
+and Output reset, and Query stays. Passwords come from the keychain; a miss
+opens a hidden Password overlay (optional save). F4 jumps to Connections. Zero
+`[db]` entries hide the band. `--reenter-password` stays CLI-only.
 
 <!-- TOC --><a name="keybindings"></a>
 ### keybindings
@@ -497,6 +501,7 @@ characters.
 | `Alt+3`                      | change focus to results         |
 | `Alt+4`                      | change focus to query history   |
 | `Alt+5`                      | change focus to query favorites |
+| `F4`                         | focus Connections in Schema     |
 | `Tab`                        | cycle focus forwards            |
 | `Shift+Tab`                  | cycle focus backwards           |
 | `Alt+-`                      | decrease focused section size   |
@@ -512,21 +517,22 @@ characters.
 | `k`, `↑`                     | move selection up by 1            |
 | `g`                          | jump to top of current list       |
 | `G`                          | jump to bottom of current list    |
-| `h`, `←`                     | focus on schemas (if more than 1) |
-| `l`, `→`                     | focus on tables                   |
+| `h`, `←`                     | move focus left (Connections ↔ schemas ↔ tables) |
+| `l`, `→`                     | move focus right (Connections ↔ schemas ↔ tables) |
 | `/`                          | filter tables                     |
 | `Esc`                        | clear filter                      |
 | `Backspace`                  | focus on tables                   |
 | `Enter` when searching       | focus on tables                   |
 | `Enter` with selected schema | focus on tables                   |
 | `Enter` with selected table  | preview 100 rows in Results (does not replace the query) |
+| `Enter` with selected connection | switch to that `[db]` profile (current name is a no-op) |
 | `1`                          | preview columns                   |
 | `2`                          | preview constraints (views: schema definition) |
 | `3`                          | preview indexes                   |
 | `4`                          | preview RLS policies              |
 | `d`                          | preview table / view / function DDL |
 | `y`                          | copy schema or object name        |
-| `R`                          | reload schemas and tables         |
+| `R`                          | reload schemas and tables (not reconnect) |
 
 <!-- TOC --><a name="query-editor"></a>
 #### query editor
@@ -552,6 +558,7 @@ Vim keybindings in rainfrog can be found at [vim.rs](./src/vim.rs).
 | ----------------- | -------------------------------------- |
 | `F5`, `Ctrl+Enter` | Run the statement under the caret      |
 | `F3`              | Jump to the schema object under the caret |
+| `F4`              | Focus the Connections list in Schema   |
 | `F9`              | Run every statement in the buffer      |
 | `F2`              | Scratch consoles (switch, new, close, rename) |
 | `F10`             | Explain the current statement          |
