@@ -11,6 +11,7 @@ Fork versions are `{upstream}-dry.N` (for example `0.4.7-dry.1`): fork cut `N` o
 ### Added
 
 - Incremental `/` `n` `N` search in the query editor (literal substring, smartcase).
+- Query-editor search highlights matches (current green reversed; others underlined) and `*` jumps to the next whole ident.
 
 ## [0.4.7-dry.5] - 2026-12-20
 
