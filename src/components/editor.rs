@@ -814,9 +814,10 @@ fn extend_visual_line_highlight(buf: &mut Buffer, inner: Rect, select_style: Sty
 
 impl Component for Editor<'_> {
   fn captures_key(&self, key: crossterm::event::KeyEvent) -> bool {
-    self.vim_state.mode == Mode::Insert
-      && matches!(key.code, KeyCode::Char('?') | KeyCode::Char(':'))
-      && key.modifiers.is_empty()
+    let KeyCode::Char(c) = key.code else {
+      return false;
+    };
+    key.modifiers.is_empty() && self.vim_state.captures_app_char(c)
   }
 
   fn footer_status(&self, app_state: &AppState) -> Option<String> {
@@ -1629,6 +1630,8 @@ mod tests {
     assert!(editor.captures_key(colon), "Insert : must type a colon");
     editor.vim_state = Vim::new(Mode::Normal);
     assert!(!editor.captures_key(colon), "Normal : must reach App as Commands");
+    editor.vim_state = Vim::new(Mode::Replace);
+    assert!(editor.captures_key(colon), "Replace : must replace with a colon");
   }
 
   #[test]

@@ -1029,6 +1029,16 @@ impl Vim {
     Self { pending, ..self }
   }
 
+  /// App also binds `:` (Commands) and `?` (Help). Vim must consume them
+  /// when they are insert/replace text or a pending `f`/`t`/`F`/`T` target.
+  pub fn captures_app_char(&self, c: char) -> bool {
+    match c {
+      '?' => self.mode == Mode::Insert,
+      ':' => matches!(self.mode, Mode::Insert | Mode::Replace) || self.find_pending.is_some(),
+      _ => false,
+    }
+  }
+
   pub fn visual_line_row_range(&self, cursor_row: usize) -> (usize, usize) {
     (self.visual_line_anchor.min(cursor_row), self.visual_line_anchor.max(cursor_row))
   }
@@ -2434,6 +2444,18 @@ mod tests {
     apply_keys(&mut vim, &mut textarea, "cc");
     assert_eq!(vim.mode, Mode::Insert);
     assert_eq!(textarea.lines(), &[""]);
+  }
+
+  #[test]
+  fn find_pending_captures_colon_from_the_app_keymap() {
+    let mut vim = Vim::new(Mode::Normal);
+    assert!(!vim.captures_app_char(':'));
+    let mut textarea = TextArea::from(["id: uuid"]);
+    apply(&mut vim, &mut textarea, 'f');
+    assert!(vim.captures_app_char(':'), "f: must find a colon, not open Commands");
+    apply(&mut vim, &mut textarea, ':');
+    assert_eq!(textarea.cursor(), (0, 2));
+    assert!(!vim.captures_app_char(':'));
   }
 
   #[test]
