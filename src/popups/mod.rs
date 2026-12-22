@@ -24,6 +24,7 @@ pub mod confirm_query;
 pub mod confirm_script;
 pub mod confirm_tx;
 pub mod confirm_yank;
+pub mod consoles;
 pub mod execute_chooser;
 pub mod export_chooser;
 pub mod exporting;
@@ -71,6 +72,9 @@ pub enum PopUpPayload {
     row_count: i64,
     headers: bool,
   },
+  SelectConsole(usize),
+  NewConsole,
+  CloseConsole(usize),
 }
 
 pub trait PopUp {

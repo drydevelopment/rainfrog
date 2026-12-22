@@ -874,6 +874,7 @@ mod tests {
       }
     }
     let editor = c.keybindings.get(&Focus::Editor).unwrap();
+    assert_eq!(editor.get(&parse_key_sequence("<F2>").unwrap()), Some(&Action::ShowConsoleChooser));
     assert_eq!(editor.get(&parse_key_sequence("<F5>").unwrap()), Some(&Action::SubmitEditorQuery));
     assert_eq!(
       editor.get(&parse_key_sequence("<Ctrl-enter>").unwrap()),

@@ -14,6 +14,7 @@ Fork versions are `{upstream}-dry.N` (for example `0.4.7-dry.1`): fork cut `N` o
 - `P` exports the current result grid as CSV or JSON (format chooser) ([#14](https://github.com/drydevelopment/rainfrog/issues/14)).
 - F5 / run-current prompts for `$n` / `?` / `:name` values in a Parameters overlay and runs the substituted SQL ([#15](https://github.com/drydevelopment/rainfrog/issues/15)).
 - F9 / run-buffer (and the execute chooser’s Entire Buffer) opens one Parameters dialog for the script, substitutes per statement, then runs the filled SQL ([#15](https://github.com/drydevelopment/rainfrog/issues/15)).
+- Scratch consoles in the Query editor: F2 opens a list to switch, create, or close buffers. A nested tab strip appears when more than one console is open.
 
 ### Changed
 
