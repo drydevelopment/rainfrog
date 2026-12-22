@@ -13,7 +13,7 @@ use unicode_width::UnicodeWidthStr;
 
 use super::{Component, Frame};
 use crate::{
-  action::Action,
+  action::{Action, ExplainWrapMode},
   app::AppState,
   completion::{
     CompletionCandidate, CompletionClient, CompletionCommand, CompletionKind, CompletionRequest,
@@ -24,6 +24,7 @@ use crate::{
   },
   config::Config,
   database::{get_dialect, get_keywords},
+  explain::{ExplainWrap, wrap_explain},
   focus::Focus,
   formatter,
   sql_script::{self, ExecuteChoice},
@@ -464,11 +465,55 @@ impl<'a> Editor<'a> {
     match self.submit_intent(app_state.driver) {
       SubmitIntent::Empty => {},
       SubmitIntent::Query(lines) => {
-        sender.send(Action::Query(lines, false, bypass))?;
+        sender.send(crate::parameters::action_for_single_query(lines, bypass, app_state.driver))?;
         self.reset_vim_to_normal()?;
       },
       SubmitIntent::Chooser(options) => {
-        sender.send(Action::ShowExecuteChooser { options, bypass })?;
+        sender.send(Action::ShowExecuteChooser { options, bypass, wrap: None })?;
+      },
+    }
+    Ok(())
+  }
+
+  fn dispatch_explain(&mut self, app_state: &AppState, analyze: bool) -> Result<()> {
+    if app_state.query_task_running {
+      return Ok(());
+    }
+    let Some(sender) = &self.command_tx else {
+      return Ok(());
+    };
+    match self.submit_intent(app_state.driver) {
+      SubmitIntent::Empty => {},
+      SubmitIntent::Query(lines) => {
+        let sql = lines.join("\n");
+        match wrap_explain(&sql, app_state.driver, analyze) {
+          ExplainWrap::Sql(wrapped) => {
+            sender.send(Action::Query(vec![wrapped], false, false))?;
+            self.reset_vim_to_normal()?;
+          },
+          ExplainWrap::Unsupported(reason) => {
+            sender.send(Action::ExplainUnsupported { sql, reason: reason.to_owned() })?;
+          },
+        }
+      },
+      SubmitIntent::Chooser(_) => {
+        let sql = self.current().textarea.lines().join("\n");
+        let dialect = get_dialect(app_state.driver);
+        let options = match sql_script::split_script(&sql, &*dialect) {
+          Ok(stmts) if !stmts.is_empty() => {
+            let cursor = self.current().textarea.cursor();
+            sql_script::explain_choices(&stmts, (cursor.0, cursor.1))
+          },
+          _ => return Ok(()),
+        };
+        if options.is_empty() {
+          return Ok(());
+        }
+        sender.send(Action::ShowExecuteChooser {
+          options,
+          bypass: false,
+          wrap: Some(if analyze { ExplainWrapMode::Analyze } else { ExplainWrapMode::Plan }),
+        })?;
       },
     }
     Ok(())
@@ -491,7 +536,7 @@ impl<'a> Editor<'a> {
       Ok(stmts) if stmts.is_empty() => return Ok(()),
       Ok(stmts) => stmts.into_iter().map(|stmt| stmt.source).collect(),
     };
-    sender.send(Action::QueryScript { statements, confirmed: false, bypass })?;
+    sender.send(crate::parameters::action_for_script(statements, bypass, app_state.driver))?;
     self.reset_vim_to_normal()?;
     Ok(())
   }
@@ -1224,6 +1269,12 @@ impl Component for Editor<'_> {
       Action::SubmitEditorQuery => {
         self.dispatch_submit(app_state, false)?;
       },
+      Action::ExplainEditorQuery => {
+        self.dispatch_explain(app_state, false)?;
+      },
+      Action::ExplainAnalyzeEditorQuery => {
+        self.dispatch_explain(app_state, true)?;
+      },
       Action::SubmitEditorBuffer => {
         self.dispatch_buffer(app_state, false)?;
       },
@@ -1834,6 +1885,23 @@ mod tests {
   }
 
   #[test]
+  fn submit_action_prompts_for_postgres_placeholders() {
+    let mut editor = Editor::new();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    editor.register_action_handler(tx).unwrap();
+    let state = app_state_with_focus(Focus::Editor);
+    editor.current_mut().textarea = TextArea::from(["select $1;"]);
+    editor.current_mut().vim_state = Vim::new(Mode::Normal);
+    editor.update(Action::SubmitEditorQuery, &state).unwrap();
+    let Action::ShowParameters { sql, bypass, script } = rx.try_recv().unwrap() else {
+      panic!("expected parameters prompt");
+    };
+    assert_eq!(sql, ["select $1;"]);
+    assert!(!bypass);
+    assert!(!script);
+  }
+
+  #[test]
   fn submit_action_opens_chooser_on_a_blank_line() {
     let mut editor = Editor::new();
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -1843,13 +1911,92 @@ mod tests {
     editor.current_mut().textarea.move_cursor(CursorMove::Jump(1, 0));
     editor.current_mut().vim_state = Vim::new(Mode::Normal);
     editor.update(Action::SubmitEditorQuery, &state).unwrap();
-    let Action::ShowExecuteChooser { options, bypass } = rx.try_recv().unwrap() else {
+    let Action::ShowExecuteChooser { options, bypass, wrap } = rx.try_recv().unwrap() else {
       panic!("expected chooser");
     };
     assert!(!bypass);
+    assert_eq!(wrap, None);
     assert!(options.iter().any(|choice| choice.buffer));
     assert!(options.iter().any(|choice| choice.query.contains("select 1")));
     assert!(options.iter().any(|choice| choice.query.contains("select 2")));
+  }
+
+  #[test]
+  fn explain_action_wraps_the_statement_under_the_caret() {
+    let mut editor = Editor::new();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    editor.register_action_handler(tx).unwrap();
+    let state = app_state_with_focus(Focus::Editor);
+    editor.current_mut().textarea = TextArea::from(["select 1;", "select 2;"]);
+    editor.current_mut().textarea.move_cursor(CursorMove::Jump(1, 0));
+    editor.current_mut().vim_state = Vim::new(Mode::Normal);
+    editor.update(Action::ExplainEditorQuery, &state).unwrap();
+    assert_eq!(
+      rx.try_recv().unwrap(),
+      Action::Query(vec!["EXPLAIN select 2;".into()], false, false)
+    );
+  }
+
+  #[test]
+  fn explain_analyze_action_wraps_with_analyze() {
+    let mut editor = Editor::new();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    editor.register_action_handler(tx).unwrap();
+    let state = app_state_with_focus(Focus::Editor);
+    editor.current_mut().textarea = TextArea::from(["select 1;"]);
+    editor.current_mut().vim_state = Vim::new(Mode::Normal);
+    editor.update(Action::ExplainAnalyzeEditorQuery, &state).unwrap();
+    assert_eq!(
+      rx.try_recv().unwrap(),
+      Action::Query(vec!["EXPLAIN ANALYZE select 1;".into()], false, false)
+    );
+  }
+
+  #[test]
+  fn explain_action_is_noop_on_an_empty_buffer() {
+    let mut editor = Editor::new();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    editor.register_action_handler(tx).unwrap();
+    editor.current_mut().vim_state = Vim::new(Mode::Normal);
+    editor.update(Action::ExplainEditorQuery, &app_state_with_focus(Focus::Editor)).unwrap();
+    assert!(rx.try_recv().is_err());
+  }
+
+  #[test]
+  fn explain_action_opens_chooser_without_entire_buffer() {
+    let mut editor = Editor::new();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    editor.register_action_handler(tx).unwrap();
+    let state = app_state_with_focus(Focus::Editor);
+    editor.current_mut().textarea = TextArea::from(["select 1;", "", "select 2;"]);
+    editor.current_mut().textarea.move_cursor(CursorMove::Jump(1, 0));
+    editor.current_mut().vim_state = Vim::new(Mode::Normal);
+    editor.update(Action::ExplainEditorQuery, &state).unwrap();
+    let Action::ShowExecuteChooser { options, bypass, wrap } = rx.try_recv().unwrap() else {
+      panic!("expected chooser");
+    };
+    assert!(!bypass);
+    assert_eq!(wrap, Some(ExplainWrapMode::Plan));
+    assert!(options.iter().all(|choice| !choice.buffer));
+    assert!(options.iter().any(|choice| choice.query.contains("select 1")));
+    assert!(options.iter().any(|choice| choice.query.contains("select 2")));
+  }
+
+  #[test]
+  fn explain_analyze_on_sqlite_is_unsupported() {
+    let mut editor = Editor::new();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    editor.register_action_handler(tx).unwrap();
+    let mut state = app_state_with_focus(Focus::Editor);
+    state.driver = crate::cli::Driver::Sqlite;
+    editor.current_mut().textarea = TextArea::from(["select 1;"]);
+    editor.current_mut().vim_state = Vim::new(Mode::Normal);
+    editor.update(Action::ExplainAnalyzeEditorQuery, &state).unwrap();
+    let Action::ExplainUnsupported { sql, reason } = rx.try_recv().unwrap() else {
+      panic!("expected unsupported");
+    };
+    assert!(sql.contains("select 1"));
+    assert!(reason.contains("SQLite"));
   }
 
   #[test]
@@ -1885,6 +2032,59 @@ mod tests {
     assert_eq!(statements.len(), 2);
     assert!(statements[0].contains("select 1"));
     assert!(statements[1].contains("select 2"));
+  }
+
+  #[test]
+  fn submit_buffer_prompts_once_for_shared_placeholders() {
+    let mut editor = Editor::new();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    editor.register_action_handler(tx).unwrap();
+    editor.current_mut().textarea = TextArea::from(["select $1;", "select $1;"]);
+    editor.current_mut().vim_state = Vim::new(Mode::Normal);
+    editor.update(Action::SubmitEditorBuffer, &app_state_with_focus(Focus::Editor)).unwrap();
+    let Action::ShowParameters { sql, bypass, script } = rx.try_recv().unwrap() else {
+      panic!("expected parameters prompt");
+    };
+    assert!(script);
+    assert!(!bypass);
+    assert_eq!(sql.len(), 2);
+    assert!(sql[0].contains("select $1"));
+    assert!(sql[1].contains("select $1"));
+  }
+
+  #[test]
+  fn submit_buffer_prompts_for_mysql_questions_in_script_order() {
+    let mut editor = Editor::new();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    editor.register_action_handler(tx).unwrap();
+    editor.current_mut().textarea = TextArea::from(["select ?;", "select ?;"]);
+    editor.current_mut().vim_state = Vim::new(Mode::Normal);
+    let mut state = app_state_with_focus(Focus::Editor);
+    state.driver = crate::cli::Driver::MySql;
+    editor.update(Action::SubmitEditorBuffer, &state).unwrap();
+    let Action::ShowParameters { sql, script, .. } = rx.try_recv().unwrap() else {
+      panic!("expected parameters prompt");
+    };
+    assert!(script);
+    assert_eq!(sql.len(), 2);
+  }
+
+  #[test]
+  fn bypass_submit_prompts_before_confirm() {
+    let mut editor = Editor::new();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    editor.register_action_handler(tx).unwrap();
+    editor.current_mut().textarea = TextArea::from(["select $1;"]);
+    editor.current_mut().vim_state = Vim::new(Mode::Normal);
+    editor
+      .update(Action::SubmitEditorQueryBypassParser, &app_state_with_focus(Focus::Editor))
+      .unwrap();
+    let Action::ShowParameters { sql, bypass, script } = rx.try_recv().unwrap() else {
+      panic!("expected parameters prompt");
+    };
+    assert_eq!(sql, ["select $1;"]);
+    assert!(bypass);
+    assert!(!script);
   }
 
   #[test]
@@ -1926,7 +2126,13 @@ mod tests {
     let rendered: String =
       terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect();
     assert!(rendered.contains("F5"), "empty editor should hint F5: {rendered}");
+    assert!(rendered.contains("F9"), "empty editor should hint F9: {rendered}");
+    assert!(rendered.contains("F8"), "empty editor should hint F8: {rendered}");
     assert!(!rendered.contains("F2"), "empty editor hint should not include F2: {rendered}");
+    assert!(
+      !rendered.contains("Parameters"),
+      "Parameters belongs in Help, not the empty-editor strip: {rendered}"
+    );
     editor.current_mut().textarea.insert_str("select 1");
     terminal.draw(|frame| editor.draw(frame, frame.area(), &state).unwrap()).unwrap();
     let rendered: String =
