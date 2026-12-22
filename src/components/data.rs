@@ -38,6 +38,14 @@ const RESULT_TAB_DIVIDER: &str = " ";
 const MAX_RESULT_TABS: usize = 10;
 const RESULT_TAB_LABEL_MAX_COLS: usize = 24;
 
+fn is_single_column_explain(statement_type: &Option<Statement>, rows: &Rows) -> bool {
+  matches!(statement_type, Some(Statement::Explain { .. })) && rows.headers.len() < 2
+}
+
+fn explain_plan_lines(rows: &Rows) -> Vec<String> {
+  rows.rows.iter().map(|row| row.first().cloned().unwrap_or_default()).collect()
+}
+
 /// Collapse SQL to one line, strip `<>`, and truncate to ~24 columns.
 fn format_result_tab_label(sql: &str, fallback_n: usize) -> String {
   let collapsed = sql.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -659,12 +667,12 @@ impl<'a> SettableDataTable<'a> for Data<'a> {
           tab.state = DataState::NoResults;
           self.push_result_tab(tab);
           true
-        } else if matches!(statement_type, Some(Statement::Explain { .. })) {
-          tab.explain_width =
-            rows.rows.iter().fold(0_u16, |acc, r| acc.max(r.join(" ").len() as u16));
-          tab.explain_height = rows.rows.len() as u16;
+        } else if is_single_column_explain(&statement_type, &rows) {
+          let lines = explain_plan_lines(&rows);
+          tab.explain_width = lines.iter().fold(0_u16, |acc, line| acc.max(line.len() as u16));
+          tab.explain_height = lines.len() as u16;
           tab.explain_scroll = Some(ExplainOffsets { y_offset: 0, x_offset: 0 });
-          tab.state = DataState::Explain(Text::from_iter(rows.rows.iter().map(|r| r.join(" "))));
+          tab.state = DataState::Explain(Text::from_iter(lines));
           self.push_result_tab(tab);
           true
         } else {
@@ -1786,5 +1794,77 @@ mod tests {
     assert_eq!(data.result_tab_count(), 1);
     assert_eq!(data.tabs[0].label, "SELECT 1 WHERE false");
     assert!(matches!(data.tabs[0].state, DataState::NoResults));
+  }
+
+  fn explain_statement() -> Statement {
+    sqlparser::parser::Parser::parse_sql(
+      &sqlparser::dialect::PostgreSqlDialect {},
+      "EXPLAIN SELECT 1",
+    )
+    .unwrap()
+    .into_iter()
+    .next()
+    .unwrap()
+  }
+
+  fn explain_text(state: &DataState<'_>) -> String {
+    match state {
+      DataState::Explain(text) => text.to_string(),
+      _ => panic!("expected Explain text"),
+    }
+  }
+
+  #[test]
+  fn single_column_explain_keeps_leading_indent() {
+    let mut data = Data::new();
+    data.set_data_state(
+      Some(Ok(Rows {
+        headers: vec![Header { name: "QUERY PLAN".into(), type_name: "text".into() }],
+        rows: vec![
+          vec!["Seq Scan on t  (cost=0.00..1.00 rows=1 width=4)".into()],
+          vec!["  Filter: (id = 1)".into()],
+        ],
+        rows_affected: None,
+      })),
+      Some(explain_statement()),
+    );
+    assert_eq!(data.result_tab_count(), 1);
+    let text = explain_text(&data.tabs[0].state);
+    assert!(text.contains("Seq Scan on t"));
+    assert!(text.contains("  Filter: (id = 1)"), "indent must survive: {text:?}");
+    assert!(!text.contains("QUERY PLAN Seq Scan"), "must not smash header into the plan");
+  }
+
+  #[test]
+  fn multi_column_explain_stays_a_grid() {
+    let mut data = Data::new();
+    data.set_data_state(
+      Some(Ok(Rows {
+        headers: vec![
+          Header { name: "id".into(), type_name: "int".into() },
+          Header { name: "select_type".into(), type_name: "text".into() },
+          Header { name: "table".into(), type_name: "text".into() },
+        ],
+        rows: vec![vec!["1".into(), "SIMPLE".into(), "users".into()]],
+        rows_affected: None,
+      })),
+      Some(explain_statement()),
+    );
+    assert_eq!(data.result_tab_count(), 1);
+    match &data.tabs[0].state {
+      DataState::HasResults(rows) => {
+        assert_eq!(rows.headers[1].name, "select_type");
+        assert_eq!(rows.rows[0][2], "users");
+      },
+      _ => panic!("expected HasResults grid"),
+    }
+
+    let state = app_state_with_focus(Focus::Data);
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 10)).unwrap();
+    terminal.draw(|frame| data.draw(frame, frame.area(), &state).unwrap()).unwrap();
+    let rendered: String =
+      terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect();
+    assert!(rendered.contains("select_type"), "grid headers should be visible: {rendered}");
+    assert!(rendered.contains("SIMPLE"));
   }
 }
