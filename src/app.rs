@@ -834,6 +834,11 @@ impl App {
     self.components.menu.focus_connections(self.state.connection_name.as_deref());
   }
 
+  fn report_switch_failure(&mut self, error: color_eyre::eyre::Report) {
+    self.set_data_state(Some(Err(error)), None);
+    self.set_focus(Focus::Menu);
+  }
+
   fn save_switch_password(&self, name: &str, password: &Password) {
     let Some(conn) = self.config.db.get(name) else {
       return;
@@ -858,7 +863,7 @@ impl App {
     let mut candidate = database_for_driver(new_driver);
     match candidate.init(cli).await {
       Err(error) => {
-        self.set_data_state(Some(Err(error)), None);
+        self.report_switch_failure(error);
       },
       Ok(_) => {
         *database = candidate;
@@ -1048,8 +1053,7 @@ impl App {
                   }
                   match connection_cli(&self.config, &name, Some(password)) {
                     Err(error) => {
-                      self.set_data_state(Some(Err(error)), None);
-                      self.set_focus(Focus::Menu);
+                      self.report_switch_failure(error);
                     },
                     Ok((driver, cli)) => {
                       self
@@ -2364,6 +2368,18 @@ mod tests {
       !rendered.contains("Password not in keychain"),
       "keychain miss must open a TUI prompt, not overlay: {rendered}"
     );
+  }
+
+  #[test]
+  fn failed_switch_after_password_prompt_dismisses_the_popup() {
+    let mut app = test_app(Focus::Editor);
+    app.set_popup(Box::new(PasswordPrompt::new("zeta".to_owned(), "tester".to_owned())));
+    assert!(app.popup.is_some());
+    app.report_switch_failure(eyre!("connection refused"));
+    assert!(app.popup.is_none());
+    assert_eq!(app.state.focus, Focus::Menu);
+    let rendered = rendered_results(&mut app);
+    assert!(rendered.contains("connection refused"), "init-error overlay missing: {rendered}");
   }
 
   #[test]

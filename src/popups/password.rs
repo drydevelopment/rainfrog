@@ -210,6 +210,7 @@ mod tests {
   fn question_mark_is_captured_as_a_password_character() {
     let popup = PasswordPrompt::new("alpha".to_owned(), "doug".to_owned());
     assert!(popup.captures_key(key(KeyCode::Char('?'))));
+    assert!(popup.captures_key(KeyEvent::from(KeyCode::F(1))));
     assert!(popup.captures_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE)));
     assert!(!popup.captures_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)));
   }
