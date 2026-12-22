@@ -579,6 +579,7 @@ impl Component for Menu {
     app_state: &AppState,
   ) -> Result<Option<Action>> {
     if matches!(mouse.kind, MouseEventKind::Up(_))
+      && app_state.focus != Focus::PopUp
       && let Some(area) = self.connections_area
       && area.contains(Position::new(mouse.column, mouse.row))
     {
@@ -642,7 +643,8 @@ impl Component for Menu {
             KeyCode::Char('R') => self.command_tx.as_ref().unwrap().send(Action::LoadMenu)?,
             KeyCode::Char('y') => self.copy_focused_name()?,
             KeyCode::Char('1') | KeyCode::Char('2') | KeyCode::Char('3') | KeyCode::Char('4') => {
-              if let Some(item) = self.selected_item()
+              if self.menu_focus == MenuFocus::Tables
+                && let Some(item) = self.selected_item()
                 && let Some((schema, _)) = self.table_map.get_index(self.schema_index)
               {
                 let preview = match (key.code, item.kind.clone()) {
@@ -1275,5 +1277,38 @@ mod tests {
     assert_eq!(menu.menu_focus, MenuFocus::Tables);
     press(&mut menu, KeyCode::Char('h'), &menu_state(None));
     assert_eq!(menu.menu_focus, MenuFocus::Tables);
+  }
+
+  #[test]
+  fn digits_from_connections_do_not_preview_tables() {
+    let mut menu = menu_with_schemas_and_dbs(&["public"], &["alpha"]);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    menu.register_action_handler(tx).unwrap();
+    menu.focus_connections(None);
+    press(&mut menu, KeyCode::Char('1'), &menu_state(Some("alpha")));
+    assert!(rx.try_recv().is_err());
+  }
+
+  #[test]
+  fn connection_click_is_ignored_while_a_popup_is_open() {
+    let mut menu = menu_with_schemas_and_dbs(&["public"], &["alpha", "zeta"]);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    menu.register_action_handler(tx).unwrap();
+    let mut focus_state = menu_state(Some("alpha"));
+    let _ = render_menu(&mut menu, &focus_state);
+    focus_state.focus = Focus::PopUp;
+    let area = menu.connections_area.expect("connections band after draw");
+    menu
+      .handle_mouse_events(
+        crossterm::event::MouseEvent {
+          kind: MouseEventKind::Up(crossterm::event::MouseButton::Left),
+          column: area.x.saturating_add(2),
+          row: area.y.saturating_add(2),
+          modifiers: crossterm::event::KeyModifiers::NONE,
+        },
+        &focus_state,
+      )
+      .unwrap();
+    assert!(rx.try_recv().is_err());
   }
 }
