@@ -10,7 +10,12 @@ Fork versions are `{upstream}-dry.N` (for example `0.4.7-dry.1`): fork cut `N` o
 
 ### Added
 
+- F10 explains the current statement; Shift+F10 runs EXPLAIN ANALYZE (existing write confirms still apply) ([#13](https://github.com/drydevelopment/rainfrog/issues/13)).
 - `P` exports the current result grid as CSV or JSON (format chooser) ([#14](https://github.com/drydevelopment/rainfrog/issues/14)).
+
+### Changed
+
+- MySQL-style EXPLAIN stays a result grid; single-column plan text keeps indent ([#13](https://github.com/drydevelopment/rainfrog/issues/13)).
 
 ## [0.4.7-dry.5] - 2026-12-20
 

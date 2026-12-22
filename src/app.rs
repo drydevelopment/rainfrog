@@ -16,7 +16,7 @@ use tokio::sync::mpsc::{self};
 use unicode_width::UnicodeWidthStr;
 
 use crate::{
-  action::{Action, MenuItemKind, MenuPreview},
+  action::{Action, ExplainWrapMode, MenuItemKind, MenuPreview},
   cli::{Cli, Driver},
   completion::{CompletionCoordinator, CompletionDatabaseEvent},
   components::{
@@ -29,6 +29,7 @@ use crate::{
   },
   config::{Config, KeyBindings},
   database::{self, Database, DbTaskResult, ExecutionType, Rows},
+  explain::{ExplainWrap, wrap_explain},
   external_editor,
   focus::Focus,
   formatter,
@@ -624,6 +625,16 @@ impl App {
     }
   }
 
+  fn log_explain_unsupported(&mut self, sql: &str, reason: &str) {
+    self.state.execution_log.push(ExecutionLogLine::Entry(ExecutionLogEntry {
+      timestamp: chrono::Local::now(),
+      sql_preview: crate::sql_script::preview_sql(sql, 80),
+      status: LogStatus::Error(reason.to_owned()),
+      rows: None,
+      duration: chrono::Duration::zero(),
+    }));
+  }
+
   fn append_log_entry(&mut self, sql: &str, results: &color_eyre::eyre::Result<database::Rows>) {
     let (status, rows) = match results {
       Ok(rows) => {
@@ -875,8 +886,8 @@ impl App {
                   action_tx.send(Action::Query(vec![query], true, true))?;
                   self.set_focus(Focus::Editor);
                 },
-                Some(PopUpPayload::SubmitQuery { query, bypass, buffer }) => {
-                  if buffer {
+                Some(PopUpPayload::SubmitQuery { query, bypass, buffer, wrap }) => {
+                  if buffer && wrap.is_none() {
                     let dialect = database::get_dialect(self.state.driver);
                     let statements = match crate::sql_script::split_script(&query, dialect.as_ref())
                     {
@@ -887,7 +898,24 @@ impl App {
                     };
                     action_tx.send(Action::QueryScript { statements, confirmed: false, bypass })?;
                   } else {
-                    action_tx.send(Action::Query(vec![query], false, bypass))?;
+                    match wrap {
+                      None => {
+                        action_tx.send(Action::Query(vec![query], false, bypass))?;
+                      },
+                      Some(mode) => match wrap_explain(
+                        &query,
+                        self.state.driver,
+                        matches!(mode, ExplainWrapMode::Analyze),
+                      ) {
+                        ExplainWrap::Sql(sql) => {
+                          action_tx.send(Action::Query(vec![sql], false, bypass))?;
+                        },
+                        ExplainWrap::Unsupported(reason) => {
+                          self.log_explain_unsupported(&query, reason);
+                          action_tx.send(Action::ShowDataOutput)?;
+                        },
+                      },
+                    }
                   }
                   self.set_focus(Focus::Editor);
                 },
@@ -1094,8 +1122,12 @@ impl App {
               },
             }
           },
-          Action::ShowExecuteChooser { options, bypass } => {
-            self.set_popup(Box::new(ExecuteChooser::new(options.clone(), *bypass)));
+          Action::ShowExecuteChooser { options, bypass, wrap } => {
+            self.set_popup(Box::new(ExecuteChooser::new(options.clone(), *bypass, *wrap)));
+          },
+          Action::ExplainUnsupported { sql, reason } => {
+            self.log_explain_unsupported(sql, reason);
+            action_tx.send(Action::ShowDataOutput)?;
           },
           Action::Help => {
             if self.help_open {
@@ -1733,6 +1765,7 @@ mod tests {
     assert!(text.contains("F6"));
     assert!(!text.contains("ALT + E"));
     assert!(text.contains("Buffer"));
+    assert!(!text.contains("F10"));
     assert!(text.contains("Help"));
     let abort = footer_help_text(&config, Focus::Editor, true, "", Some("NORMAL"));
     assert!(abort.contains("Abort"));
