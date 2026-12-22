@@ -2,6 +2,7 @@ use crossterm::event::KeyCode;
 use ratatui::text::Text;
 
 use super::{PopUp, PopUpKind, PopUpPayload};
+use crate::components::editor::MAX_CONSOLES;
 
 #[derive(Debug)]
 pub struct ConsoleChooser {
@@ -41,12 +42,27 @@ impl PopUp for ConsoleChooser {
         }
         Ok(Some(PopUpPayload::SelectConsole(self.selected)))
       },
-      KeyCode::Char('n') => Ok(Some(PopUpPayload::NewConsole)),
+      KeyCode::Char('n') => {
+        if self.names.len() >= MAX_CONSOLES {
+          return Ok(Some(PopUpPayload::ConsoleCapReached));
+        }
+        Ok(Some(PopUpPayload::NewConsole))
+      },
       KeyCode::Char('x') => {
         if self.names.len() <= 1 {
           return Ok(None);
         }
         Ok(Some(PopUpPayload::CloseConsole(self.selected)))
+      },
+      KeyCode::Char('r') => {
+        let Some(current_name) = self.names.get(self.selected).cloned() else {
+          return Ok(None);
+        };
+        Ok(Some(PopUpPayload::RenameConsole {
+          index: self.selected,
+          current_name,
+          names: self.names.clone(),
+        }))
       },
       KeyCode::Esc => Ok(Some(PopUpPayload::Cancel)),
       _ => Ok(None),
@@ -66,7 +82,7 @@ impl PopUp for ConsoleChooser {
   }
 
   fn get_actions_text(&self, _app_state: &crate::app::AppState) -> String {
-    "N new  X close  ENTER select  ESC cancel".to_owned()
+    "N new  X close  R rename  ENTER select  ESC cancel".to_owned()
   }
 
   fn get_cta(&self, app_state: &crate::app::AppState) -> Text<'static> {
@@ -136,5 +152,29 @@ mod tests {
     let payload =
       chooser.handle_key_events(KeyEvent::from(KeyCode::Char('x')), &mut state).unwrap();
     assert!(matches!(payload, Some(PopUpPayload::CloseConsole(0))));
+  }
+
+  #[test]
+  fn r_starts_rename_for_the_highlighted_console() {
+    let mut chooser = chooser();
+    let mut state = app_state_with_focus(Focus::PopUp);
+    chooser.handle_key_events(KeyEvent::from(KeyCode::Char('j')), &mut state).unwrap();
+    let payload =
+      chooser.handle_key_events(KeyEvent::from(KeyCode::Char('r')), &mut state).unwrap();
+    assert!(matches!(
+      payload,
+      Some(PopUpPayload::RenameConsole { index: 1, current_name, .. })
+        if current_name == "Scratch 2"
+    ));
+  }
+
+  #[test]
+  fn n_at_the_cap_does_not_create() {
+    let names: Vec<String> = (1..=MAX_CONSOLES).map(|n| format!("Scratch {n}")).collect();
+    let mut chooser = ConsoleChooser::new(names, 0);
+    let mut state = app_state_with_focus(Focus::PopUp);
+    let payload =
+      chooser.handle_key_events(KeyEvent::from(KeyCode::Char('n')), &mut state).unwrap();
+    assert!(matches!(payload, Some(PopUpPayload::ConsoleCapReached)));
   }
 }

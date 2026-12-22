@@ -78,6 +78,12 @@ pub enum Action {
   SelectConsole(usize),
   NewConsole,
   CloseConsole(usize),
+  RenameConsole {
+    index: usize,
+    name: String,
+  }, // App → Editor (not bindable)
+  RecordConsoleLastRun(String), // App → Editor (not bindable)
+  ConsoleCapReached,            // Editor → App (not bindable)
   QueryScript {
     statements: Vec<String>,
     confirmed: bool,
