@@ -2,7 +2,6 @@ use std::collections::VecDeque;
 
 use color_eyre::eyre::{self, Result};
 use crossterm::event::{KeyEvent, MouseEventKind};
-use csv::Writer;
 use ratatui::{prelude::*, symbols::scrollbar, widgets::*};
 use ratatui_textarea::{Input, Key};
 use sqlparser::ast::Statement;
@@ -21,7 +20,8 @@ use crate::{
   },
   components::Component,
   config::Config,
-  database::{Rows, header_to_vec, statement_type_string},
+  database::{Rows, statement_type_string},
+  export::{export_extension, export_rows},
   focus::Focus,
   utils::get_export_dir,
 };
@@ -974,7 +974,7 @@ impl Component for Data<'_> {
           self.close_selected_result_tab();
         }
       },
-      Action::ExportData(_) => {
+      Action::ExportData(format) => {
         let rows = if self.should_show_overlay() {
           None
         } else {
@@ -988,16 +988,15 @@ impl Component for Data<'_> {
           return Ok(None);
         };
         let name = format!(
-          "rainfrog_export_{}_rows_{}.csv",
+          "rainfrog_export_{}_rows_{}.{}",
           rows.rows.len(),
-          chrono::Utc::now().timestamp()
+          chrono::Utc::now().timestamp(),
+          export_extension(format)
         );
-        let mut writer = Writer::from_path(get_export_dir().join(name))?;
-        writer.write_record(header_to_vec(&rows.headers))?;
-        for row in &rows.rows {
-          writer.write_record(row)?;
-        }
-        writer.flush()?;
+        let bytes = export_rows(rows, format, true)?;
+        let dir = get_export_dir();
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join(name), bytes)?;
         self.command_tx.clone().unwrap().send(Action::ExportDataFinished)?;
       },
       Action::YankAll => {
@@ -1812,6 +1811,50 @@ mod tests {
       DataState::Explain(text) => text.to_string(),
       _ => panic!("expected Explain text"),
     }
+  }
+
+  fn press_export(data: &mut Data<'_>) {
+    let state = app_state_with_focus(Focus::Data);
+    data
+      .handle_key_events(
+        KeyEvent::new(crossterm::event::KeyCode::Char('P'), crossterm::event::KeyModifiers::NONE),
+        &state,
+      )
+      .unwrap();
+  }
+
+  #[test]
+  fn export_key_requests_export_on_a_grid() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut data = Data::new();
+    data.register_action_handler(tx).unwrap();
+    data.set_data_state(Some(Ok(sample_grid("one"))), None);
+    press_export(&mut data);
+    assert_eq!(rx.try_recv().unwrap(), Action::RequestExportData(1));
+  }
+
+  #[test]
+  fn export_key_is_noop_on_explain_or_overlay() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut data = Data::new();
+    data.register_action_handler(tx).unwrap();
+    data.set_data_state(
+      Some(Ok(Rows {
+        headers: vec![Header { name: "QUERY PLAN".into(), type_name: "text".into() }],
+        rows: vec![vec!["Seq Scan".into()]],
+        rows_affected: None,
+      })),
+      Some(explain_statement()),
+    );
+    press_export(&mut data);
+    assert!(rx.try_recv().is_err(), "P on an Explain tab must not export");
+
+    data.set_data_state(
+      Some(Ok(Rows { headers: vec![], rows: vec![], rows_affected: Some(3) })),
+      None,
+    );
+    press_export(&mut data);
+    assert!(rx.try_recv().is_err(), "P on a DML overlay must not export");
   }
 
   #[test]

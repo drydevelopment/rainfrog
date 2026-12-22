@@ -16,7 +16,7 @@ use tokio::sync::mpsc::{self};
 use unicode_width::UnicodeWidthStr;
 
 use crate::{
-  action::{Action, ExplainWrapMode, ExportFormat, MenuItemKind, MenuPreview},
+  action::{Action, ExplainWrapMode, MenuItemKind, MenuPreview},
   cli::{Cli, Driver},
   completion::{CompletionCoordinator, CompletionDatabaseEvent},
   components::{
@@ -36,8 +36,8 @@ use crate::{
   popups::{
     PopUp, PopUpPayload, confirm_bypass::ConfirmBypass, confirm_export::ConfirmExport,
     confirm_query::ConfirmQuery, confirm_script::ConfirmScript, confirm_tx::ConfirmTx,
-    confirm_yank::ConfirmYank, execute_chooser::ExecuteChooser, exporting::Exporting, help::Help,
-    name_favorite::NameFavorite,
+    confirm_yank::ConfirmYank, execute_chooser::ExecuteChooser, export_chooser::ExportChooser,
+    exporting::Exporting, help::Help, name_favorite::NameFavorite,
   },
   tui,
   ui::center,
@@ -923,9 +923,12 @@ impl App {
                   action_tx.send(Action::QueryScript { statements, confirmed: true, bypass })?;
                   self.set_focus(Focus::Editor);
                 },
-                Some(PopUpPayload::ConfirmExport(confirmed)) => {
+                Some(PopUpPayload::ChooseExport { format, row_count }) => {
+                  self.set_popup(Box::new(ConfirmExport::new(row_count, format)));
+                },
+                Some(PopUpPayload::ConfirmExport { confirmed, format }) => {
                   if confirmed {
-                    action_tx.send(Action::ExportData(ExportFormat::CSV))?;
+                    action_tx.send(Action::ExportData(format))?;
                     self.set_popup(Box::new(Exporting::new()));
                   } else {
                     self.set_focus(Focus::Data);
@@ -1319,7 +1322,7 @@ impl App {
             self.last_focused_component();
           },
           Action::RequestExportData(row_count) => {
-            self.set_popup(Box::new(ConfirmExport::new(*row_count)));
+            self.set_popup(Box::new(ExportChooser::new(*row_count)));
           },
           Action::ExportDataFinished => {
             self.set_focus(Focus::Data);
