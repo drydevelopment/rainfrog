@@ -529,6 +529,11 @@ Long lines wrap at word boundaries (`WordOrGlyph`); tokens wider than the pane
 split so the camera stays on the left. Visual-line (`V`) parks on column 0;
 `$` / `l` / `f` still reach the end of the line.
 
+Normal `/` is in-buffer search (literal substring, smartcase). `n` / `N` walk
+matches and wrap. `*` jumps to the next whole ident under the cursor. `?` is
+Help, not backward search (Insert `?` types `?`; during `/`, `?` is a pattern
+character). Menu `/` still filters tables; Favorites `/` still filters files.
+
 keybindings may not behave exactly like vim. the full list of active
 Vim keybindings in rainfrog can be found at [vim.rs](./src/vim.rs).
 
@@ -586,6 +591,9 @@ Vim keybindings in rainfrog can be found at [vim.rs](./src/vim.rs).
 | `gcc` / visual `gc` | Toggle `-- ` comment                 |
 | `f` / `F` / `t` / `T` | Find character on the line          |
 | `;` / `,`         | Repeat / reverse last character find   |
+| `/`               | Incremental in-buffer search (literal, smartcase) |
+| `n` / `N`         | Next / previous search match (wraps)   |
+| `*`               | Search the next whole ident under the cursor |
 | `u`               | Undo                                   |
 | `Ctrl+r`          | Redo                                   |
 | Insert `Ctrl+w`   | Delete the word before the cursor      |
