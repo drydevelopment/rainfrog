@@ -124,6 +124,8 @@ fn help_group(action: &Action) -> &'static str {
     Action::SubmitEditorQuery
     | Action::SubmitEditorQueryBypassParser
     | Action::SubmitEditorBuffer
+    | Action::ExplainEditorQuery
+    | Action::ExplainAnalyzeEditorQuery
     | Action::AbortQuery
     | Action::FormatQuery
     | Action::Help

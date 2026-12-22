@@ -42,8 +42,16 @@ pub enum PopUpPayload {
   ConfirmExport(bool),
   ConfirmYank(bool),
   NamedFavorite(String, Vec<String>),
-  SubmitQuery { query: String, bypass: bool, buffer: bool },
-  ConfirmScript { statements: Vec<String>, bypass: bool },
+  SubmitQuery {
+    query: String,
+    bypass: bool,
+    buffer: bool,
+    wrap: Option<crate::action::ExplainWrapMode>,
+  },
+  ConfirmScript {
+    statements: Vec<String>,
+    bypass: bool,
+  },
 }
 
 pub trait PopUp {
