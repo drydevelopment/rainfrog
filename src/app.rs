@@ -340,7 +340,6 @@ fn footer_help_parts(
   } else if searching {
     let pattern = search_prompt.unwrap_or("");
     actions.push(FooterAction { keys: format!("/{pattern}"), label: "Search".to_owned() });
-    actions.push(FooterAction { keys: "N".to_owned(), label: "Next".to_owned() });
     actions.push(FooterAction { keys: "ESC".to_owned(), label: "Cancel".to_owned() });
   } else {
     match focus {
