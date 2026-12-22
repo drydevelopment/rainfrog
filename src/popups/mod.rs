@@ -43,6 +43,7 @@ pub enum PopUpPayload {
   ConfirmExport {
     confirmed: bool,
     format: crate::action::ExportFormat,
+    headers: bool,
   },
   ConfirmYank(bool),
   NamedFavorite(String, Vec<String>),
@@ -59,6 +60,7 @@ pub enum PopUpPayload {
   ChooseExport {
     format: crate::action::ExportFormat,
     row_count: i64,
+    headers: bool,
   },
 }
 

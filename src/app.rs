@@ -923,12 +923,17 @@ impl App {
                   action_tx.send(Action::QueryScript { statements, confirmed: true, bypass })?;
                   self.set_focus(Focus::Editor);
                 },
-                Some(PopUpPayload::ChooseExport { format, row_count }) => {
-                  self.set_popup(Box::new(ConfirmExport::new(row_count, format)));
+                Some(PopUpPayload::ChooseExport { format, row_count, headers }) => {
+                  if crate::export::export_needs_confirm(row_count) {
+                    self.set_popup(Box::new(ConfirmExport::new(row_count, format, headers)));
+                  } else {
+                    action_tx.send(Action::ExportData(format, headers))?;
+                    self.set_popup(Box::new(Exporting::new()));
+                  }
                 },
-                Some(PopUpPayload::ConfirmExport { confirmed, format }) => {
+                Some(PopUpPayload::ConfirmExport { confirmed, format, headers }) => {
                   if confirmed {
-                    action_tx.send(Action::ExportData(format))?;
+                    action_tx.send(Action::ExportData(format, headers))?;
                     self.set_popup(Box::new(Exporting::new()));
                   } else {
                     self.set_focus(Focus::Data);
@@ -1775,6 +1780,13 @@ mod tests {
     let output = footer_help_text(&config, Focus::Data, false, "", Some("Output"));
     assert!(output.contains("Results"));
     assert!(output.contains("Clear"));
+  }
+
+  #[test]
+  fn export_skips_hang_confirm_under_ten_thousand_rows() {
+    assert!(!crate::export::export_needs_confirm(1));
+    assert!(!crate::export::export_needs_confirm(9_999));
+    assert!(crate::export::export_needs_confirm(10_000));
   }
 
   #[test]

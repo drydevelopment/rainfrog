@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| **Status** | In progress (PR 1) |
+| **Status** | In progress (PR 2) |
 | **Author** | Doug Yoder (`drydevelopment`) |
 | **Date** | 2026-12-21 |
 | **Audience** | Maintainers of the `drydevelopment/rainfrog` fork |

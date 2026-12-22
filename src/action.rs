@@ -110,7 +110,7 @@ pub enum Action {
   LoadMenu,
   CopyData(String),
   RequestExportData(i64),
-  ExportData(ExportFormat),
+  ExportData(ExportFormat, bool), // (format, headers)
   ExportDataFinished,
   RequestYankAll(i64),
   YankAll,

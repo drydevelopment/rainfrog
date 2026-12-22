@@ -15,6 +15,7 @@ Fork versions are `{upstream}-dry.N` (for example `0.4.7-dry.1`): fork cut `N` o
 
 ### Changed
 
+- Export headers can be turned off with `h` in the chooser; hang confirm only at 10,000+ rows ([#14](https://github.com/drydevelopment/rainfrog/issues/14)).
 - MySQL-style EXPLAIN stays a result grid; single-column plan text keeps indent ([#13](https://github.com/drydevelopment/rainfrog/issues/13)).
 
 ## [0.4.7-dry.5] - 2026-12-20
