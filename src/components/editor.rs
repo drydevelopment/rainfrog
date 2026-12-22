@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 use color_eyre::eyre::Result;
-use crossterm::event::{KeyEvent, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEvent, MouseEventKind};
 use ratatui::layout::Position;
 use ratatui::prelude::*;
 use ratatui::widgets::{Block, Tabs};
@@ -777,6 +777,64 @@ impl<'a> Editor<'a> {
   }
 
   pub fn transition_vim_state(&mut self, input: Input, app_state: &AppState) -> Result<()> {
+    if self.current().vim_state.is_searching() {
+      match input {
+        Input { key: Key::Tab, shift: false, .. } => {
+          self.current_mut().vim_state.commit_search_keep_cursor();
+          if let Some(sender) = &self.command_tx {
+            sender.send(Action::CycleFocusForwards)?;
+          }
+        },
+        Input { key: Key::Char('f'), ctrl: true, .. } => {
+          let lines = {
+            let console = self.current_mut();
+            console.vim_state.commit_search_keep_cursor();
+            console.textarea.lines().to_vec()
+          };
+          if let Some(sender) = &self.command_tx {
+            sender.send(Action::RequestSaveFavorite(lines))?;
+          }
+        },
+        Input { key: Key::Char('f'), alt: true, .. } => {
+          let lines = {
+            let console = self.current_mut();
+            console.vim_state.commit_search_keep_cursor();
+            console.textarea.lines().to_vec()
+          };
+          if let Some(sender) = &self.command_tx {
+            sender.send(Action::RequestSaveFavorite(lines))?;
+          }
+        },
+        Input { key: Key::Char('c'), ctrl: true, .. } => {
+          self.current_mut().vim_state.commit_search_keep_cursor();
+          if let Some(sender) = &self.command_tx {
+            sender.send(Action::Quit)?;
+          }
+        },
+        Input { key: Key::Enter, alt: true, shift: true, .. } => {
+          self.current_mut().vim_state.commit_search_keep_cursor();
+          self.dispatch_buffer(app_state, false)?;
+        },
+        Input { key: Key::Enter, alt: true, .. } | Input { key: Key::Enter, ctrl: true, .. } => {
+          self.current_mut().vim_state.commit_search_keep_cursor();
+          self.dispatch_submit(app_state, false)?;
+        },
+        _ => {
+          let previous_vim_mode = self.current().vim_state.mode;
+          let new_style = {
+            let console = self.current_mut();
+            match console.vim_state.transition(input, &mut console.textarea) {
+              Transition::Mode(mode) if previous_vim_mode != mode => Some(mode.cursor_style()),
+              Transition::Nop | Transition::Mode(_) | Transition::Pending(_) => None,
+            }
+          };
+          if let Some(style) = new_style {
+            self.cursor_style = style;
+          }
+        },
+      }
+      return Ok(());
+    }
     if self.handle_completion_input(input.clone(), app_state) {
       return Ok(());
     }
@@ -1086,12 +1144,31 @@ impl EditorComponent for Editor<'_> {
 
 impl Component for Editor<'_> {
   fn captures_key(&self, key: crossterm::event::KeyEvent) -> bool {
+    if self.current().vim_state.is_searching() {
+      return match key.code {
+        KeyCode::Char('w') if key.modifiers == KeyModifiers::CONTROL => true,
+        KeyCode::Char(_) if key.modifiers.is_empty() => true,
+        KeyCode::Backspace | KeyCode::Enter | KeyCode::Esc => key.modifiers.is_empty(),
+        _ => false,
+      };
+    }
     self.current().vim_state.mode == Mode::Insert
-      && matches!(key.code, crossterm::event::KeyCode::Char('?'))
+      && matches!(key.code, KeyCode::Char('?'))
       && key.modifiers.is_empty()
   }
 
+  fn search_prompt_text(&self) -> Option<&str> {
+    self.current().vim_state.search_prompt_text()
+  }
+
+  fn commit_search_keep_cursor(&mut self) {
+    self.current_mut().vim_state.commit_search_keep_cursor();
+  }
+
   fn footer_status(&self, app_state: &AppState) -> Option<String> {
+    if let Some(pattern) = self.current().vim_state.search_prompt_text() {
+      return Some(format!("/{pattern}"));
+    }
     let mode = self.current().vim_state.mode.to_string();
     let sql = self.current().textarea.lines().join("\n");
     let dialect = get_dialect(app_state.driver);
@@ -1584,6 +1661,47 @@ mod tests {
 
   fn backspace_input() -> Input {
     Input { key: Key::Backspace, ctrl: false, alt: false, shift: false }
+  }
+
+  fn enter_input() -> Input {
+    Input { key: Key::Enter, ctrl: false, alt: false, shift: false }
+  }
+
+  #[test]
+  fn search_prompt_captures_question_mark_and_does_not_autopair() {
+    let app_state = app_state_with_focus(Focus::Editor);
+    let mut editor = Editor::new();
+    editor.current_mut().textarea = TextArea::from(["select ? from t"]);
+    editor.transition_vim_state(char_input('/'), &app_state).unwrap();
+    assert!(editor.current().vim_state.is_searching());
+    assert!(editor.captures_key(KeyEvent::from(KeyCode::Char('?'))));
+    assert!(!editor.captures_key(KeyEvent::from(KeyCode::F(5))));
+    assert!(!editor.captures_key(KeyEvent::from(KeyCode::F(1))));
+    editor.transition_vim_state(char_input('?'), &app_state).unwrap();
+    assert_eq!(editor.search_prompt_text(), Some("?"));
+    assert_eq!(editor.current().textarea.lines(), &["select ? from t"]);
+    editor.transition_vim_state(enter_input(), &app_state).unwrap();
+    assert!(!editor.current().vim_state.is_searching());
+    assert_eq!(editor.current().textarea.cursor(), (0, 7));
+  }
+
+  #[test]
+  fn search_prompt_shows_slash_in_footer_status() {
+    let app_state = app_state_with_focus(Focus::Editor);
+    let mut editor = Editor::new();
+    editor.current_mut().textarea = TextArea::from(["select 1"]);
+    editor.transition_vim_state(char_input('/'), &app_state).unwrap();
+    editor.transition_vim_state(char_input('s'), &app_state).unwrap();
+    assert_eq!(editor.footer_status(&app_state).as_deref(), Some("/s"));
+  }
+
+  #[test]
+  fn insert_question_mark_is_still_captured() {
+    let editor = Editor::new();
+    assert!(!editor.captures_key(KeyEvent::from(KeyCode::Char('?'))));
+    let mut editor = Editor::new();
+    editor.current_mut().vim_state = Vim::new(Mode::Insert);
+    assert!(editor.captures_key(KeyEvent::from(KeyCode::Char('?'))));
   }
 
   #[test]

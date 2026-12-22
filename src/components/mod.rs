@@ -96,6 +96,12 @@ pub trait Component {
   fn footer_status(&self, _app_state: &AppState) -> Option<String> {
     None
   }
+  /// Live `/` search pattern while the query-editor prompt is open.
+  fn search_prompt_text(&self) -> Option<&str> {
+    None
+  }
+  /// Keep the current search cursor and close the prompt (F5 / Tab / abort).
+  fn commit_search_keep_cursor(&mut self) {}
   /// Handle incoming events and produce actions if necessary.
   ///
   /// # Arguments
