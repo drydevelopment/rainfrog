@@ -124,11 +124,14 @@ fn help_group(action: &Action) -> &'static str {
     Action::SubmitEditorQuery
     | Action::SubmitEditorQueryBypassParser
     | Action::SubmitEditorBuffer
+    | Action::ExplainEditorQuery
+    | Action::ExplainAnalyzeEditorQuery
     | Action::AbortQuery
     | Action::FormatQuery
     | Action::Help
     | Action::Query(..)
-    | Action::QueryScript { .. } => "Run",
+    | Action::QueryScript { .. }
+    | Action::ShowParameters { .. } => "Run",
     Action::ShowDataOutput
     | Action::ShowDataResults
     | Action::PrevResultTab
@@ -175,6 +178,26 @@ fn help_lines(focus: Focus, config: &Config) -> Vec<String> {
     ensure_section(&mut lines, "Schema");
     lines.push("  Menu / filters Schema; it is not editor search.".to_owned());
     lines.push(String::new());
+    lines.push("Parameters".to_owned());
+    lines.push(
+      "  F5 / F9 / F7 open Parameters when the SQL has $n, ?, or :name placeholders.".to_owned(),
+    );
+    lines.push(
+      "  Values are SQL fragments ('text', 42, NULL, now()). Last values stay in memory this session."
+        .to_owned(),
+    );
+    lines.push("  TAB / arrows move fields; j/k insert. ESC cancels.".to_owned());
+    lines.push(String::new());
+    lines.push("Consoles".to_owned());
+    lines.push(
+      "  F2  list to switch, create, close, or rename. Click the strip when more than one is open."
+        .to_owned(),
+    );
+    lines.push(
+      "  History and Favorites are shared. Consoles die with the process (no session restore)."
+        .to_owned(),
+    );
+    lines.push(String::new());
     lines.push("Vim".to_owned());
     lines.push("  h j k l  motions; w/b/e words; V visual-line; yy/dd/p yank/cut/put".to_owned());
     lines.push("  j/k move by line; J joins; p pastes after, P before".to_owned());
@@ -190,6 +213,13 @@ fn help_lines(focus: Focus, config: &Config) -> Vec<String> {
     lines.push("  D  DDL".to_owned());
     lines.push("  Y  Copy Name".to_owned());
     lines.push("  /  Filter".to_owned());
+  }
+  if focus == Focus::Data {
+    lines.push(String::new());
+    lines.push("Export".to_owned());
+    lines
+      .push("  P  CSV or JSON of the selected grid; h in the chooser toggles headers".to_owned());
+    lines.push("  Hang confirm only at 10,000+ rows. y/Y still copy to the clipboard.".to_owned());
   }
   lines
 }
@@ -211,7 +241,19 @@ mod tests {
     assert!(body.contains("Run current"));
     assert!(body.contains("F5"));
     assert!(body.contains("CTRL + ENTER"));
+    assert!(body.contains("Parameters"));
+    assert!(body.contains("$n"));
+    assert!(body.contains("SQL fragments"));
+    assert!(body.contains("Explain plan"));
+    assert!(body.contains("Explain analyze"));
+    assert!(body.contains("F10"));
+    assert!(body.contains("SHIFT + F10"));
+    assert!(body.contains("Consoles"));
+    assert!(body.contains("F2"));
+    assert!(body.contains("no session restore"));
     assert!(!body.contains("SubmitEditorQuery"));
+    assert!(!body.contains("ExplainEditorQuery"));
+    assert!(!body.contains("ExplainAnalyzeEditorQuery"));
     assert!(!body.contains("src/vim.rs"));
     assert!(body.contains("  h j k l"));
     assert!(body.contains("Go to Object"));
@@ -234,6 +276,18 @@ mod tests {
     assert!(body.contains("  /  Filter"));
     assert!(!body.contains("NavigateToObject"));
     assert!(!body.contains("Go to Object"));
+  }
+
+  #[test]
+  fn results_help_documents_csv_json_export() {
+    let config: Config = toml::from_str(default_config_contents()).unwrap();
+    let help = Help::new(Focus::Data, &config);
+    let body = help.lines.join("\n");
+    assert!(body.contains("Results"));
+    assert!(body.contains("Export"));
+    assert!(body.contains("  P  CSV or JSON"));
+    assert!(body.contains("headers"));
+    assert!(body.contains("10,000"));
   }
 
   #[test]

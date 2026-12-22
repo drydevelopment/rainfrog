@@ -379,7 +379,7 @@ fn get_statement_execution_type(statement: &Statement) -> ExecutionTypeInfo {
 // as an option instead of setting `analyze`. if it is given more than once, postgres uses the last
 // one. `false`, `off` and zero (e.g. `'off'` or `00`) count as off. any other value either runs the
 // statement or is rejected by postgres, so it counts as on.
-fn has_analyze_option(options: Option<&[UtilityOption]>) -> bool {
+pub(crate) fn has_analyze_option(options: Option<&[UtilityOption]>) -> bool {
   options
     .unwrap_or_default()
     .iter()
