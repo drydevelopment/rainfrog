@@ -76,8 +76,15 @@ pub enum PopUpPayload {
   SelectConsole(usize),
   NewConsole,
   CloseConsole(usize),
-  RenameConsole { index: usize, current_name: String, names: Vec<String> },
-  RenamedConsole { index: usize, name: String },
+  RenameConsole {
+    index: usize,
+    current_name: String,
+    names: Vec<String>,
+  },
+  RenamedConsole {
+    index: usize,
+    name: String,
+  },
   ConsoleCapReached,
 }
 
