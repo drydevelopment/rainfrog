@@ -202,7 +202,7 @@ pub struct Config {
 }
 
 impl StructuredConnection {
-  pub fn connection_string(&self, driver: Driver, password: Password) -> Result<String> {
+  pub fn connection_string(&self, driver: Driver, password: &Password) -> Result<String> {
     let encoded_password = utf8_percent_encode(password.as_ref(), FRAGMENT);
     match driver {
       Driver::Postgres => Ok(format!(

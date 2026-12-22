@@ -99,7 +99,7 @@ fn resolve_driver(args: &mut Cli, config: &Config) -> Result<Driver> {
             Some(get_password(&name, &details.username, args.reenter_password)?)
           },
         };
-        let (driver, resolved) = connection_cli(config, &name, password)?;
+        let (driver, resolved) = connection_cli(config, &name, password.as_ref())?;
         args.connection_name = resolved.connection_name;
         if !args.enable_cleartext_plugin {
           args.enable_cleartext_plugin = resolved.enable_cleartext_plugin;

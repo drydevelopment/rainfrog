@@ -64,6 +64,13 @@ enum PreparedSwitch {
   NeedPassword { name: String, username: String },
 }
 
+struct PendingSwitch<'a> {
+  driver: Driver,
+  cli: Cli,
+  name: String,
+  persist_password: Option<&'a Password>,
+}
+
 fn database_for_driver(driver: Driver) -> Box<dyn Database> {
   match driver {
     Driver::Postgres => Box::new(database::PostgresDriver::new()),
@@ -813,7 +820,7 @@ impl App {
       ConnectionString::Structured { details } => {
         match try_get_password(name, &details.username)? {
           Some(password) => {
-            let (driver, cli) = connection_cli(&self.config, name, Some(password))?;
+            let (driver, cli) = connection_cli(&self.config, name, Some(&password))?;
             Ok(PreparedSwitch::Ready { driver, cli })
           },
           None => Ok(PreparedSwitch::NeedPassword {
@@ -856,18 +863,19 @@ impl App {
     database: &mut Box<dyn Database>,
     tui: &mut tui::Tui,
     action_tx: &mpsc::UnboundedSender<Action>,
-    new_driver: Driver,
-    cli: Cli,
-    name: String,
+    pending: PendingSwitch<'_>,
   ) -> Result<()> {
-    let mut candidate = database_for_driver(new_driver);
-    match candidate.init(cli).await {
+    let mut candidate = database_for_driver(pending.driver);
+    match candidate.init(pending.cli).await {
       Err(error) => {
         self.report_switch_failure(error);
       },
       Ok(_) => {
+        if let Some(password) = pending.persist_password {
+          self.save_switch_password(&pending.name, password);
+        }
         *database = candidate;
-        self.apply_successful_switch(new_driver, name, database.builtin_functions());
+        self.apply_successful_switch(pending.driver, pending.name, database.builtin_functions());
         tui.set_title(format!("rainfrog({})", self.state.connection_label))?;
         action_tx.send(Action::LoadMenu)?;
       },
@@ -1047,11 +1055,7 @@ impl App {
                   }
                 },
                 Some(PopUpPayload::SwitchWithPassword { name, password, save }) => {
-                  let password = Password::new(password);
-                  if save {
-                    self.save_switch_password(&name, &password);
-                  }
-                  match connection_cli(&self.config, &name, Some(password)) {
+                  match connection_cli(&self.config, &name, Some(&password)) {
                     Err(error) => {
                       self.report_switch_failure(error);
                     },
@@ -1061,9 +1065,12 @@ impl App {
                           &mut database,
                           &mut tui,
                           &action_tx,
-                          driver,
-                          cli,
-                          name,
+                          PendingSwitch {
+                            driver,
+                            cli,
+                            name,
+                            persist_password: save.then_some(&password),
+                          },
                         )
                         .await?;
                     },
@@ -1207,9 +1214,7 @@ impl App {
                   &mut database,
                   &mut tui,
                   &action_tx,
-                  driver,
-                  cli,
-                  name.clone(),
+                  PendingSwitch { driver, cli, name: name.clone(), persist_password: None },
                 )
                 .await?;
             },
@@ -2406,5 +2411,6 @@ mod tests {
     );
     app.focus_named_connections();
     assert_eq!(app.state.focus, Focus::Menu);
+    assert!(app.components.menu.connections_focused(), "F4 should land on the Connections list");
   }
 }

@@ -6,7 +6,7 @@ use ratatui::{
 };
 use sqlparser::ast::Statement;
 
-use crate::{app::AppState, database::Rows};
+use crate::{app::AppState, database::Rows, keyring::Password};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PopUpKind {
@@ -45,7 +45,7 @@ pub enum PopUpPayload {
   NamedFavorite(String, Vec<String>),
   SubmitQuery { query: String, bypass: bool, buffer: bool },
   ConfirmScript { statements: Vec<String>, bypass: bool },
-  SwitchWithPassword { name: String, password: String, save: bool },
+  SwitchWithPassword { name: String, password: Password, save: bool },
 }
 
 pub trait PopUp {

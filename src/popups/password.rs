@@ -1,6 +1,7 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
 use super::{PopUp, PopUpKind, PopUpPayload};
+use crate::keyring::Password;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PasswordPhase {
@@ -61,14 +62,14 @@ impl PopUp for PasswordPrompt {
       (PasswordPhase::Save, KeyCode::Char('Y') | KeyCode::Char('y') | KeyCode::Enter) => {
         Ok(Some(PopUpPayload::SwitchWithPassword {
           name: self.name.clone(),
-          password: self.password.clone(),
+          password: Password::new(self.password.clone()),
           save: true,
         }))
       },
       (PasswordPhase::Save, KeyCode::Char('N') | KeyCode::Char('n')) => {
         Ok(Some(PopUpPayload::SwitchWithPassword {
           name: self.name.clone(),
-          password: self.password.clone(),
+          password: Password::new(self.password.clone()),
           save: false,
         }))
       },
@@ -152,7 +153,7 @@ mod tests {
     match payload {
       Some(PopUpPayload::SwitchWithPassword { name, password, save }) => {
         assert_eq!(name, "alpha");
-        assert_eq!(password, "s3");
+        assert_eq!(password.as_ref(), "s3");
         assert!(save);
       },
       _ => panic!("expected SwitchWithPassword with save"),
@@ -168,7 +169,7 @@ mod tests {
     let payload = popup.handle_key_events(key(KeyCode::Char('n')), &mut state).unwrap();
     match payload {
       Some(PopUpPayload::SwitchWithPassword { password, save, .. }) => {
-        assert_eq!(password, "x");
+        assert_eq!(password.as_ref(), "x");
         assert!(!save);
       },
       _ => panic!("expected SwitchWithPassword without save"),
