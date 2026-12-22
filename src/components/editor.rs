@@ -300,7 +300,7 @@ impl Editor<'_> {
     match self.submit_intent(app_state.driver) {
       SubmitIntent::Empty => {},
       SubmitIntent::Query(lines) => {
-        sender.send(Action::Query(lines, false, bypass))?;
+        sender.send(crate::parameters::action_for_single_query(lines, bypass, app_state.driver))?;
         self.reset_vim_to_normal()?;
       },
       SubmitIntent::Chooser(options) => {
@@ -1586,6 +1586,23 @@ mod tests {
     editor.vim_state = Vim::new(Mode::Normal);
     editor.update(Action::SubmitEditorQuery, &state).unwrap();
     assert_eq!(rx.try_recv().unwrap(), Action::Query(vec!["select 2;".into()], false, false));
+  }
+
+  #[test]
+  fn submit_action_prompts_for_postgres_placeholders() {
+    let mut editor = Editor::new();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    editor.register_action_handler(tx).unwrap();
+    let state = app_state_with_focus(Focus::Editor);
+    editor.textarea = TextArea::from(["select $1;"]);
+    editor.vim_state = Vim::new(Mode::Normal);
+    editor.update(Action::SubmitEditorQuery, &state).unwrap();
+    let Action::ShowParameters { sql, bypass, script } = rx.try_recv().unwrap() else {
+      panic!("expected parameters prompt");
+    };
+    assert_eq!(sql, ["select $1;"]);
+    assert!(!bypass);
+    assert!(!script);
   }
 
   #[test]

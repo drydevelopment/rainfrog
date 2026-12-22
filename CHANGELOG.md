@@ -12,6 +12,7 @@ Fork versions are `{upstream}-dry.N` (for example `0.4.7-dry.1`): fork cut `N` o
 
 - F10 explains the current statement; Shift+F10 runs EXPLAIN ANALYZE (existing write confirms still apply) ([#13](https://github.com/drydevelopment/rainfrog/issues/13)).
 - `P` exports the current result grid as CSV or JSON (format chooser) ([#14](https://github.com/drydevelopment/rainfrog/issues/14)).
+- F5 / run-current prompts for `$n` / `?` / `:name` values in a Parameters overlay and runs the substituted SQL ([#15](https://github.com/drydevelopment/rainfrog/issues/15)).
 
 ### Changed
 

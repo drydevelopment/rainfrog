@@ -37,7 +37,7 @@ use crate::{
     PopUp, PopUpPayload, confirm_bypass::ConfirmBypass, confirm_export::ConfirmExport,
     confirm_query::ConfirmQuery, confirm_script::ConfirmScript, confirm_tx::ConfirmTx,
     confirm_yank::ConfirmYank, execute_chooser::ExecuteChooser, export_chooser::ExportChooser,
-    exporting::Exporting, help::Help, name_favorite::NameFavorite,
+    exporting::Exporting, help::Help, name_favorite::NameFavorite, parameters::Parameters,
   },
   tui,
   ui::center,
@@ -897,10 +897,15 @@ impl App {
                       _ => vec![query],
                     };
                     action_tx.send(Action::QueryScript { statements, confirmed: false, bypass })?;
+                    self.set_focus(Focus::Editor);
                   } else {
                     match wrap {
                       None => {
-                        action_tx.send(Action::Query(vec![query], false, bypass))?;
+                        action_tx.send(crate::parameters::action_for_single_query(
+                          vec![query],
+                          bypass,
+                          self.state.driver,
+                        ))?;
                       },
                       Some(mode) => match wrap_explain(
                         &query,
@@ -916,6 +921,18 @@ impl App {
                         },
                       },
                     }
+                    self.set_focus(Focus::Editor);
+                  }
+                },
+                Some(PopUpPayload::SubmitParameters { sql, bypass, script }) => {
+                  if script {
+                    action_tx.send(Action::QueryScript {
+                      statements: vec![sql],
+                      confirmed: false,
+                      bypass,
+                    })?;
+                  } else {
+                    action_tx.send(Action::Query(vec![sql], false, bypass))?;
                   }
                   self.set_focus(Focus::Editor);
                 },
@@ -1133,6 +1150,14 @@ impl App {
           Action::ExplainUnsupported { sql, reason } => {
             self.log_explain_unsupported(sql, reason);
             action_tx.send(Action::ShowDataOutput)?;
+          },
+          Action::ShowParameters { sql, bypass, script } => {
+            self.set_popup(Box::new(Parameters::new(
+              sql.join("\n"),
+              self.state.driver,
+              *bypass,
+              *script,
+            )));
           },
           Action::Help => {
             if self.help_open {

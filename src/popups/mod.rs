@@ -27,6 +27,7 @@ pub mod export_chooser;
 pub mod exporting;
 pub mod help;
 pub mod name_favorite;
+pub mod parameters;
 
 // since popups are meant to overlay the entire app and capture
 // all input, we have a payload representing when a popup is exited
@@ -56,6 +57,11 @@ pub enum PopUpPayload {
   ConfirmScript {
     statements: Vec<String>,
     bypass: bool,
+  },
+  SubmitParameters {
+    sql: String,
+    bypass: bool,
+    script: bool,
   },
   ChooseExport {
     format: crate::action::ExportFormat,

@@ -65,6 +65,11 @@ pub enum Action {
     sql: String,
     reason: String,
   },
+  ShowParameters {
+    sql: Vec<String>,
+    bypass: bool,
+    script: bool,
+  },
   QueryScript {
     statements: Vec<String>,
     confirmed: bool,
