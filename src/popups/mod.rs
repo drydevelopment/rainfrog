@@ -40,12 +40,28 @@ pub enum PopUpPayload {
   RollbackTx,
   ConfirmQuery(String),
   ConfirmBypass(String),
-  ConfirmExport { confirmed: bool, format: crate::action::ExportFormat, headers: bool },
+  ConfirmExport {
+    confirmed: bool,
+    format: crate::action::ExportFormat,
+    headers: bool,
+  },
   ConfirmYank(bool),
   NamedFavorite(String, Vec<String>),
-  SubmitQuery { query: String, bypass: bool, buffer: bool },
-  ConfirmScript { statements: Vec<String>, bypass: bool },
-  ChooseExport { format: crate::action::ExportFormat, row_count: i64, headers: bool },
+  SubmitQuery {
+    query: String,
+    bypass: bool,
+    buffer: bool,
+    wrap: Option<crate::action::ExplainWrapMode>,
+  },
+  ConfirmScript {
+    statements: Vec<String>,
+    bypass: bool,
+  },
+  ChooseExport {
+    format: crate::action::ExportFormat,
+    row_count: i64,
+    headers: bool,
+  },
 }
 
 pub trait PopUp {

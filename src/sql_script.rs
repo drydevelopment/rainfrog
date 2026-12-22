@@ -101,13 +101,9 @@ pub fn chooser_neighbors(stmts: &[ScriptStatement], cursor: (usize, usize)) -> V
   neighbors
 }
 
-pub fn execute_choices(
-  stmts: &[ScriptStatement],
-  cursor: (usize, usize),
-  buffer: &str,
-) -> Vec<ExecuteChoice> {
+fn neighbor_choices(stmts: &[ScriptStatement], cursor: (usize, usize)) -> Vec<ExecuteChoice> {
   let current = nearest_statement(stmts, cursor);
-  let mut choices: Vec<ExecuteChoice> = chooser_neighbors(stmts, cursor)
+  chooser_neighbors(stmts, cursor)
     .into_iter()
     .map(|index| {
       let stmt = &stmts[index];
@@ -123,7 +119,15 @@ pub fn execute_choices(
         buffer: false,
       }
     })
-    .collect();
+    .collect()
+}
+
+pub fn execute_choices(
+  stmts: &[ScriptStatement],
+  cursor: (usize, usize),
+  buffer: &str,
+) -> Vec<ExecuteChoice> {
+  let mut choices = neighbor_choices(stmts, cursor);
   choices.push(ExecuteChoice {
     label: format!("Entire Buffer ({} statements)", stmts.len()),
     query: buffer.to_owned(),
@@ -131,6 +135,10 @@ pub fn execute_choices(
     buffer: true,
   });
   choices
+}
+
+pub fn explain_choices(stmts: &[ScriptStatement], cursor: (usize, usize)) -> Vec<ExecuteChoice> {
+  neighbor_choices(stmts, cursor)
 }
 
 pub fn preview_sql(sql: &str, max_chars: usize) -> String {
@@ -439,5 +447,15 @@ mod tests {
     assert!(choices[1].current);
     assert!(choices.last().unwrap().buffer);
     assert!(choices.last().unwrap().label.contains("3 statements"));
+  }
+
+  #[test]
+  fn explain_choices_omit_entire_buffer() {
+    let sql = "select 1;\nselect 2;\nselect 3;";
+    let stmts = split_pg(sql);
+    let choices = explain_choices(&stmts, (1, 0));
+    assert_eq!(choices.len(), 3);
+    assert!(choices.iter().all(|choice| !choice.buffer));
+    assert!(choices[1].current);
   }
 }
