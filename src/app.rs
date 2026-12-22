@@ -367,7 +367,7 @@ fn footer_help_parts(
       },
       Focus::Menu => actions.push(FooterAction {
         keys: "ENTER".to_owned(),
-        label: "Preview  / Search  R Reload".to_owned(),
+        label: "Preview  / Search  D DDL  R Reload".to_owned(),
       }),
       Focus::Data => {
         if status == Some("Output") {
@@ -1775,6 +1775,12 @@ mod tests {
     assert!(!text.contains("ALT + E"));
     assert!(text.contains("Buffer"));
     assert!(text.contains("Help"));
+    assert!(!text.contains("F3"));
+    let menu = footer_help_text(&config, Focus::Menu, false, "", None);
+    assert!(menu.contains("Preview"));
+    assert!(menu.contains("DDL"));
+    assert!(menu.contains("ENTER"));
+    assert!(!menu.contains("F3"));
     let abort = footer_help_text(&config, Focus::Editor, true, "", Some("NORMAL"));
     assert!(abort.contains("Abort"));
     assert!(!abort.contains("Abort") || abort.matches("Abort").count() == 1);
