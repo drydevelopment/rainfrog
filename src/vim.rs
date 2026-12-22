@@ -2964,4 +2964,16 @@ mod tests {
     apply(&mut vim, &mut textarea, 'n');
     assert_eq!(textarea.lines(), &["select foo"]);
   }
+
+  #[test]
+  fn ctrl_b_is_page_up_not_word_back() {
+    let mut vim = Vim::new(Mode::Normal);
+    let mut textarea = TextArea::from(["select users from t"]);
+    textarea.move_cursor(CursorMove::End);
+    let mut word_back = textarea.clone();
+    apply(&mut vim, &mut word_back, 'b');
+    vim.transition(ctrl('b'), &mut textarea);
+    assert_ne!(textarea.cursor(), word_back.cursor(), "Ctrl+b must stay PageUp, not Normal `b`");
+    assert_eq!(textarea.lines(), &["select users from t"]);
+  }
 }
