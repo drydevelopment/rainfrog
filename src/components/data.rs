@@ -115,6 +115,7 @@ pub trait SettableDataTable<'a> {
   fn set_cancelled(&mut self);
   fn result_tab_count(&self) -> usize;
   fn dismiss_overlay(&mut self);
+  fn clear_result_tabs(&mut self);
 }
 
 pub trait DataComponent<'a>: Component + SettableDataTable<'a> {}
@@ -756,6 +757,16 @@ impl<'a> SettableDataTable<'a> for Data<'a> {
 
   fn dismiss_overlay(&mut self) {
     self.overlay = DataState::Blank;
+  }
+
+  fn clear_result_tabs(&mut self) {
+    self.tabs.clear();
+    self.selected = 0;
+    self.next_tab_number = 1;
+    self.pending_tab_sql = None;
+    self.overlay = DataState::Blank;
+    self.view = DataPaneView::Results;
+    self.output_offset = 0;
   }
 }
 
@@ -1680,6 +1691,15 @@ mod tests {
     data.update(Action::CloseResultTab, &state).unwrap();
     assert_eq!(data.selected, 0, "close last remaining on the right selects left");
     data.update(Action::CloseResultTab, &state).unwrap();
+    assert_eq!(data.result_tab_count(), 0);
+  }
+
+  #[test]
+  fn clear_result_tabs_drops_grids() {
+    let mut data = Data::new();
+    data.set_data_state(Some(Ok(sample_grid("one"))), None);
+    data.set_data_state(Some(Ok(sample_grid("two"))), None);
+    data.clear_result_tabs();
     assert_eq!(data.result_tab_count(), 0);
   }
 

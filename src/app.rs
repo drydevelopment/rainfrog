@@ -19,7 +19,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::{
   action::{Action, ExplainWrapMode, MenuItemKind, MenuPreview, MenuTarget},
-  cli::{Cli, Driver},
+  cli::{Cli, Driver, connection_cli},
   completion::{CompletionCoordinator, CompletionDatabaseEvent},
   components::{
     Component, ComponentImpls,
@@ -29,12 +29,13 @@ use crate::{
     history::History,
     menu::{Menu, MenuComponent},
   },
-  config::{Config, KeyBindings},
+  config::{Config, ConnectionString, KeyBindings},
   database::{self, Database, DbTaskResult, ExecutionType, Rows},
   explain::{ExplainWrap, wrap_explain},
   external_editor,
   focus::Focus,
   formatter,
+  keyring::try_get_password,
   popups::{
     PopUp, PopUpPayload, confirm_bypass::ConfirmBypass, confirm_export::ConfirmExport,
     confirm_query::ConfirmQuery, confirm_script::ConfirmScript, confirm_tx::ConfirmTx,
@@ -51,6 +52,26 @@ const DEFAULT_TABS_HEIGHT_PERCENT: u16 = 45;
 const MIN_SECTION_PERCENT: u16 = 10;
 const MAX_SECTION_PERCENT: u16 = 90;
 const SECTION_RESIZE_STEP: i16 = 5;
+const BUSY_SWITCH_MESSAGE: &str = "A query is running. Abort it first.";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SwitchPreflight {
+  NoOp,
+  Busy,
+  Ready,
+}
+
+fn database_for_driver(driver: Driver) -> Box<dyn Database> {
+  match driver {
+    Driver::Postgres => Box::new(database::PostgresDriver::new()),
+    Driver::MySql => Box::new(database::MySqlDriver::new()),
+    Driver::Sqlite => Box::new(database::SqliteDriver::new()),
+    #[cfg(feature = "oracle")]
+    Driver::Oracle => Box::new(database::OracleDriver::new()),
+    #[cfg(feature = "duckdb")]
+    Driver::DuckDb => Box::new(database::DuckDbDriver::new()),
+  }
+}
 
 /// Padding and divider passed to the Query/History/Favorites `Tabs` widget.
 const QUERY_TAB_PADDING_LEFT: &str = " ";
@@ -139,6 +160,8 @@ pub struct AppState {
   pub last_query_end: Option<chrono::DateTime<chrono::Utc>>,
   pub query_task_running: bool,
   pub connection_label: String,
+  /// Named `[db]` profile for the live connection, if startup used one.
+  pub connection_name: Option<String>,
   pub execution_log: Vec<ExecutionLogLine>,
   /// 1-based current statement and total while a buffer script is running.
   pub script_progress: Option<(usize, usize)>,
@@ -521,6 +544,7 @@ impl App {
         favorites: favorite_entries,
         query_task_running: false,
         connection_label: String::new(),
+        connection_name: None,
         execution_log: Vec::new(),
         script_progress: None,
       },
@@ -768,20 +792,47 @@ impl App {
     }
   }
 
+  fn switch_preflight(&self, name: &str) -> SwitchPreflight {
+    if self.state.connection_name.as_deref() == Some(name) {
+      SwitchPreflight::NoOp
+    } else if self.state.query_task_running {
+      SwitchPreflight::Busy
+    } else {
+      SwitchPreflight::Ready
+    }
+  }
+
+  fn prepare_connection_switch(&self, name: &str) -> Result<(Driver, Cli)> {
+    let conn = self.config.db.get(name).ok_or_else(|| eyre!("Unknown connection '{name}'"))?;
+    let password = match &conn.connection {
+      ConnectionString::Raw { .. } => None,
+      ConnectionString::Structured { details } => Some(
+        try_get_password(name, &details.username)?
+          .ok_or_else(|| eyre!("Password not in keychain for '{name}'"))?,
+      ),
+    };
+    connection_cli(&self.config, name, password)
+  }
+
+  fn apply_successful_switch(&mut self, driver: Driver, name: String, builtins: &[&str]) {
+    self.state.driver = driver;
+    self.state.connection_name = Some(name.clone());
+    self.state.connection_label = name.clone();
+    self.completion.cancel_all();
+    self.completion.set_builtin_functions(builtins);
+    self.components.data.clear_result_tabs();
+    self.state.execution_log.clear();
+    self.set_focus(Focus::Menu);
+    self.components.menu.focus_connections(Some(&name));
+  }
+
   pub async fn run(&mut self, driver: Driver, args: Cli) -> Result<()> {
     self.state.driver = driver;
-    let mut database: Box<dyn Database> = match driver {
-      Driver::Postgres => Box::new(database::PostgresDriver::new()),
-      Driver::MySql => Box::new(database::MySqlDriver::new()),
-      Driver::Sqlite => Box::new(database::SqliteDriver::new()),
-      #[cfg(feature = "oracle")]
-      Driver::Oracle => Box::new(database::OracleDriver::new()),
-      #[cfg(feature = "duckdb")]
-      Driver::DuckDb => Box::new(database::DuckDbDriver::new()),
-    };
+    let mut database: Box<dyn Database> = database_for_driver(driver);
     self.completion.set_builtin_functions(database.builtin_functions());
     let default_title = database.init(args.clone()).await?;
     let terminal_title = args.connection_name.clone().unwrap_or(default_title);
+    self.state.connection_name = args.connection_name.clone();
     self.state.connection_label = terminal_title.clone();
     tracing::Span::current().record("conn", terminal_title.as_str());
     let (action_tx, mut action_rx) = mpsc::unbounded_channel();
@@ -1125,6 +1176,35 @@ impl App {
             self.components.menu.set_table_list(None);
             self.completion.start_menu_load(database.as_ref())?;
           },
+          Action::SwitchConnection(name) => match self.switch_preflight(name) {
+            SwitchPreflight::NoOp => {},
+            SwitchPreflight::Busy => {
+              self.set_data_state(Some(Err(eyre!(BUSY_SWITCH_MESSAGE))), None);
+            },
+            SwitchPreflight::Ready => match self.prepare_connection_switch(name) {
+              Err(error) => {
+                self.set_data_state(Some(Err(error)), None);
+              },
+              Ok((new_driver, cli)) => {
+                let mut candidate = database_for_driver(new_driver);
+                match candidate.init(cli).await {
+                  Err(error) => {
+                    self.set_data_state(Some(Err(error)), None);
+                  },
+                  Ok(_) => {
+                    database = candidate;
+                    self.apply_successful_switch(
+                      new_driver,
+                      name.clone(),
+                      database.builtin_functions(),
+                    );
+                    tui.set_title(format!("rainfrog({})", self.state.connection_label))?;
+                    action_tx.send(Action::LoadMenu)?;
+                  },
+                }
+              },
+            },
+          },
           Action::RequestFormatQuery { lines, generation } => {
             self.format_generation = Some(*generation);
             let sql = lines.join("\n");
@@ -1232,7 +1312,7 @@ impl App {
               break 'script_action;
             }
             if !bypass && !confirmed {
-              match database::script_confirm_types(statements, driver) {
+              match database::script_confirm_types(statements, self.state.driver) {
                 Ok((true, types)) => {
                   self.set_popup(Box::new(ConfirmScript::new(statements.clone(), types, *bypass)));
                   break 'script_action;
@@ -1244,7 +1324,7 @@ impl App {
                 },
               }
             }
-            match database::script_execs(statements.clone(), *bypass, driver) {
+            match database::script_execs(statements.clone(), *bypass, self.state.driver) {
               Ok(execs) => {
                 self.state.execution_log.push(ExecutionLogLine::Separator(format!(
                   "--- buffer ({} statements) ---",
@@ -1283,7 +1363,9 @@ impl App {
             }
             let execution_info = match *bypass && *confirmed {
               true => Ok((ExecutionType::Normal, None)),
-              false => database::get_execution_type(query_string.clone(), *confirmed, driver),
+              false => {
+                database::get_execution_type(query_string.clone(), *confirmed, self.state.driver)
+              },
             };
             match execution_info {
               Ok((ExecutionType::Transaction, _)) => {
@@ -2251,5 +2333,44 @@ mod tests {
     app.apply_script_progress(grid_progress("select 11", "eleven", 0, 1, true), &tx);
     assert_eq!(app.components.data.result_tab_count(), 10);
     assert!(drain_actions(&mut rx).contains(&Action::ShowDataResults));
+  }
+
+  fn named_db() -> crate::config::DatabaseConnection {
+    crate::config::DatabaseConnection {
+      driver: Driver::Sqlite,
+      connection: ConnectionString::Raw {
+        connection_string: "sqlite:///tmp/app.sqlite".to_owned(),
+      },
+      default: false,
+      enable_cleartext_plugin: None,
+    }
+  }
+
+  #[test]
+  fn switch_preflight_same_name_is_noop_even_when_busy() {
+    let mut app = test_app(Focus::Menu);
+    app.state.connection_name = Some("alpha".to_owned());
+    app.state.query_task_running = true;
+    assert_eq!(app.switch_preflight("alpha"), SwitchPreflight::NoOp);
+    assert_eq!(app.switch_preflight("zeta"), SwitchPreflight::Busy);
+    app.state.query_task_running = false;
+    assert_eq!(app.switch_preflight("zeta"), SwitchPreflight::Ready);
+  }
+
+  #[test]
+  fn successful_switch_clears_results_and_output_keeps_history() {
+    let mut app = test_app(Focus::Data);
+    app.config.db.insert("other".to_owned(), named_db());
+    app.set_data_state(Some(Ok(sample_grid("one"))), None);
+    app.state.execution_log.push(ExecutionLogLine::Separator("---".to_owned()));
+    app.add_to_history(vec!["select 1".to_owned()]);
+    app.apply_successful_switch(Driver::Sqlite, "other".to_owned(), &[]);
+    assert_eq!(app.components.data.result_tab_count(), 0);
+    assert!(app.state.execution_log.is_empty());
+    assert_eq!(app.state.history.len(), 1);
+    assert_eq!(app.state.connection_name.as_deref(), Some("other"));
+    assert_eq!(app.state.connection_label, "other");
+    assert_eq!(app.state.focus, Focus::Menu);
+    assert_eq!(app.state.driver, Driver::Sqlite);
   }
 }

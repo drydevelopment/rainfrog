@@ -128,6 +128,7 @@ pub enum Action {
   DecreaseSectionSize,
   ToggleDataFullscreen,
   LoadMenu,
+  SwitchConnection(String),
   CopyData(String),
   RequestExportData(i64),
   ExportData(ExportFormat, bool), // (format, headers)
@@ -170,6 +171,7 @@ impl Action {
       Action::ShowConsoleChooser => "Consoles".to_owned(),
       Action::Quit => "Quit".to_owned(),
       Action::LoadMenu => "Reload Schema".to_owned(),
+      Action::SwitchConnection(_) => "Switch connection".to_owned(),
       Action::TriggerCompletion => "Complete".to_owned(),
       Action::NavigateToObject => "Go to Object".to_owned(),
       other => other.to_string(),

@@ -18,6 +18,7 @@ Fork versions are `{upstream}-dry.N` (for example `0.4.7-dry.1`): fork cut `N` o
 - Rename a console with `r` in the F2 list (unique names). Each console remembers the last SQL it submitted. New is refused at 10 consoles.
 - Schema table DDL (`d`) shows `CREATE TABLE` for Postgres, SQLite, and MySQL (best-effort on DuckDB and Oracle).
 - F3 jumps from the identifier under the caret to that Schema object.
+- Switch named `[db]` connections from Schema without restarting (Results and Output reset; Query stays).
 
 ### Changed
 

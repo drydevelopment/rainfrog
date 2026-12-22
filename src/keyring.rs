@@ -20,6 +20,12 @@ const SERVICE: &str = "rainfrog";
 
 pub struct Password(String);
 
+impl Password {
+  pub fn new(value: impl Into<String>) -> Self {
+    Self(value.into())
+  }
+}
+
 impl AsRef<str> for Password {
   fn as_ref(&self) -> &str {
     self.0.as_ref()
@@ -135,6 +141,18 @@ fn prompt_for_password(
   }
 
   Ok(password)
+}
+
+/// Look up a saved password without printing or prompting. `None` means miss
+/// or an unavailable store. Errors are real keyring failures.
+pub fn try_get_password(connection_name: &str, username: &str) -> Result<Option<Password>> {
+  match open_password_entry(connection_name, username, false) {
+    Ok((_, password)) => Ok(password),
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    Err(error) if error.is::<shared::LockUnavailable>() => Ok(None),
+    Err(error) if storage_unavailable(&error) => Ok(None),
+    Err(error) => Err(error).wrap_err("Failed to read password from keyring"),
+  }
 }
 
 pub fn get_password(
