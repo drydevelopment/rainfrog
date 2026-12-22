@@ -744,6 +744,18 @@ impl App {
     }
   }
 
+  fn dispatch_from_palette(
+    &mut self,
+    action: Action,
+    action_tx: &mpsc::UnboundedSender<Action>,
+  ) -> Result<()> {
+    self.last_focused_component();
+    if !matches!(action, Action::ShowCommandPalette) {
+      action_tx.send(action)?;
+    }
+    Ok(())
+  }
+
   pub async fn run(&mut self, driver: Driver, args: Cli) -> Result<()> {
     self.state.driver = driver;
     let mut database: Box<dyn Database> = match driver {
@@ -914,10 +926,7 @@ impl App {
                   self.last_focused_component();
                 },
                 Some(PopUpPayload::Dispatch(action)) => {
-                  self.last_focused_component();
-                  if !matches!(action, Action::ShowCommandPalette) {
-                    action_tx.send(action)?;
-                  }
+                  self.dispatch_from_palette(action, &action_tx)?;
                 },
                 Some(PopUpPayload::NamedFavorite(name, query_lines)) => {
                   self.state.favorites.add_entry(name, query_lines);
@@ -1509,6 +1518,7 @@ mod tests {
   use crate::components::app_state_with_focus;
   use crate::config::default_config_contents;
   use crate::database::{QueryResultsWithMetadata, ScriptProgress};
+  use crossterm::event::KeyCode;
 
   fn test_app(focus: Focus) -> App {
     let (completion, completion_client) = CompletionCoordinator::new();
@@ -1796,6 +1806,28 @@ mod tests {
     assert!(!text.contains("f2"));
     let abort = footer_help_text(&config, Focus::Editor, true, "", None);
     assert!(abort.contains("Z") && abort.contains("Abort"));
+  }
+
+  #[test]
+  fn command_palette_enter_on_format_dispatches_to_app() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut app = test_app(Focus::Editor);
+    app.config = toml::from_str(default_config_contents()).unwrap();
+    let mut palette = CommandPalette::new(&app.config);
+    app.set_popup(Box::new(CommandPalette::new(&app.config)));
+    let mut state = app_state_with_focus(Focus::PopUp);
+    for c in ['f', 'o', 'r', 'm', 'a', 't'] {
+      palette.handle_key_events(KeyEvent::from(KeyCode::Char(c)), &mut state).unwrap();
+    }
+    let payload = palette.handle_key_events(KeyEvent::from(KeyCode::Enter), &mut state).unwrap();
+    let Some(PopUpPayload::Dispatch(action)) = payload else {
+      panic!("expected FormatQuery dispatch");
+    };
+    assert_eq!(action, Action::FormatQuery);
+    app.dispatch_from_palette(action, &tx).unwrap();
+    assert!(app.popup.is_none());
+    assert_eq!(app.state.focus, Focus::Editor);
+    assert_eq!(rx.try_recv(), Ok(Action::FormatQuery));
   }
 
   #[test]

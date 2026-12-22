@@ -622,9 +622,10 @@ fn key_sequence_to_hint(key_sequence: &[KeyEvent]) -> String {
 }
 
 fn palette_hint_rank(hint: &str) -> u8 {
-  if hint.starts_with("<f") {
+  let inner = hint.strip_prefix('<').and_then(|hint| hint.strip_suffix('>')).unwrap_or(hint);
+  if inner.starts_with('f') && inner.len() > 1 && inner[1..].chars().all(|c| c.is_ascii_digit()) {
     0
-  } else if hint.chars().count() == 1 {
+  } else if inner.chars().count() == 1 {
     1
   } else {
     2
@@ -932,6 +933,14 @@ mod tests {
       c.keybindings.get(&Focus::PopUp).unwrap().get(&parse_key_sequence(":").unwrap()),
       None
     );
+  }
+
+  #[test]
+  fn palette_hint_rank_prefers_function_keys_then_single_glyphs() {
+    assert_eq!(palette_hint_rank("<f5>"), 0);
+    assert_eq!(palette_hint_rank("<?>"), 1);
+    assert_eq!(palette_hint_rank("<q>"), 1);
+    assert_eq!(palette_hint_rank("<ctrl+enter>"), 2);
   }
 
   #[test]

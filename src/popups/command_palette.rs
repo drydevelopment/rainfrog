@@ -7,6 +7,9 @@ use ratatui::{
 use super::{PopUp, PopUpKind, PopUpPayload};
 use crate::{action::Action, app::format_footer_key_hint, config::Config};
 
+/// Visible CTA rows used to keep `>` inside the scrolled viewport.
+const PALETTE_VIEW_ROWS: usize = 12;
+
 pub struct CommandPalette {
   entries: Vec<(Action, String, String)>,
   filter: String,
@@ -103,7 +106,7 @@ impl PopUp for CommandPalette {
     let filtered = self.filtered();
     let mut lines = Vec::new();
     if !self.filter.is_empty() {
-      lines.push(Line::from(Span::styled(format!("/{}", self.filter), Style::new().dim())));
+      lines.push(Line::from(Span::styled(self.filter.clone(), Style::new().dim())));
     }
     if filtered.is_empty() {
       lines.push(Line::from("No matching commands"));
@@ -127,6 +130,12 @@ impl PopUp for CommandPalette {
 
   fn kind(&self) -> PopUpKind {
     PopUpKind::List
+  }
+
+  fn scroll_offset(&self) -> u16 {
+    let header = usize::from(!self.filter.is_empty());
+    let selected_line = header + self.selected;
+    selected_line.saturating_sub(PALETTE_VIEW_ROWS.saturating_sub(1)) as u16
   }
 
   fn area_percent(&self) -> (u16, u16) {
@@ -177,6 +186,18 @@ mod tests {
     assert!(text.contains("Run current"), "{text}");
     assert!(text.contains("Run buffer"), "{text}");
     assert!(!text.contains("Format"), "{text}");
+    assert!(!text.contains("/run"), "filter chrome must not look like vim search: {text}");
+  }
+
+  #[test]
+  fn j_scrolls_when_selection_leaves_the_viewport() {
+    let mut palette = palette();
+    let mut state = app_state_with_focus(Focus::PopUp);
+    assert_eq!(palette.scroll_offset(), 0);
+    for _ in 0..PALETTE_VIEW_ROWS {
+      palette.handle_key_events(KeyEvent::from(KeyCode::Char('j')), &mut state).unwrap();
+    }
+    assert!(palette.scroll_offset() > 0, "selected row must pull the list down");
   }
 
   #[test]
