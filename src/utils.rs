@@ -138,12 +138,7 @@ pub fn get_config_dir() -> PathBuf {
   } else {
     PathBuf::from(".").join(".config")
   };
-  resolve_config_dir(
-    CONFIG_FOLDER.clone(),
-    xdg_toml_exists,
-    xdg_dir.unwrap_or_else(|| fallback.clone()),
-    fallback,
-  )
+  resolve_config_dir(CONFIG_FOLDER.clone(), xdg_toml_exists, xdg_dir.unwrap_or_default(), fallback)
 }
 
 pub fn get_export_dir() -> PathBuf {
@@ -211,12 +206,18 @@ macro_rules! trace_dbg {
   };
 }
 
-fn is_homebrew_path(path: &Path) -> bool {
+fn looks_like_homebrew(path: &Path) -> bool {
   let s = path.to_string_lossy().replace('\\', "/");
   s.contains("Cellar/rainfrog")
     || s.contains("/opt/homebrew/bin/rainfrog")
+    || s.contains("/usr/local/bin/rainfrog")
     || s.contains("/usr/local/Homebrew/")
     || s.contains("/home/linuxbrew/")
+}
+
+fn is_homebrew_path(path: &Path) -> bool {
+  looks_like_homebrew(path)
+    || path.canonicalize().is_ok_and(|resolved| looks_like_homebrew(&resolved))
 }
 
 fn binary_identity_lines(exe: Option<&Path>) -> String {
@@ -270,6 +271,11 @@ mod tests {
       "RAINFROG_CONFIG wins even when the XDG toml exists",
     );
     assert_eq!(
+      resolve_config_dir(Some(env.clone()), false, xdg.clone(), fallback.clone()),
+      env,
+      "RAINFROG_CONFIG wins when the XDG toml is missing",
+    );
+    assert_eq!(
       resolve_config_dir(None, true, xdg.clone(), fallback.clone()),
       xdg,
       "existing ~/.config/rainfrog/rainfrog_config.toml beats Application Support",
@@ -304,6 +310,12 @@ mod tests {
     assert!(
       binary_identity_lines(Some(&usr_local)).contains("Homebrew rainfrog is upstream"),
       "/usr/local/Homebrew/ is Homebrew",
+    );
+
+    let intel_bin = PathBuf::from("/usr/local/bin/rainfrog");
+    assert!(
+      binary_identity_lines(Some(&intel_bin)).contains("Homebrew rainfrog is upstream"),
+      "Intel Homebrew /usr/local/bin/rainfrog is upstream",
     );
 
     let local = PathBuf::from("/Users/doug/Sites/rainfrog/target/debug/rainfrog");

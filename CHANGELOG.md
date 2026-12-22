@@ -10,7 +10,7 @@ Fork versions are `{upstream}-dry.N` (for example `0.4.7-dry.1`): fork cut `N` o
 
 ### Added
 
-- Prefer existing `~/.config/rainfrog` when `RAINFROG_CONFIG` is unset; `--version` prints the binary path.
+- Prefer existing `~/.config/rainfrog` when `RAINFROG_CONFIG` is unset; `--version` prints the binary path ([#56](https://github.com/drydevelopment/rainfrog/pull/56)).
 
 ## [0.4.7-dry.5] - 2026-12-20
 
