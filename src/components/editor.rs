@@ -371,7 +371,7 @@ impl Editor<'_> {
       Ok(stmts) if stmts.is_empty() => return Ok(()),
       Ok(stmts) => stmts.into_iter().map(|stmt| stmt.source).collect(),
     };
-    sender.send(Action::QueryScript { statements, confirmed: false, bypass })?;
+    sender.send(crate::parameters::action_for_script(statements, bypass, app_state.driver))?;
     self.reset_vim_to_normal()?;
     Ok(())
   }
@@ -1736,6 +1736,59 @@ mod tests {
     assert_eq!(statements.len(), 2);
     assert!(statements[0].contains("select 1"));
     assert!(statements[1].contains("select 2"));
+  }
+
+  #[test]
+  fn submit_buffer_prompts_once_for_shared_placeholders() {
+    let mut editor = Editor::new();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    editor.register_action_handler(tx).unwrap();
+    editor.textarea = TextArea::from(["select $1;", "select $1;"]);
+    editor.vim_state = Vim::new(Mode::Normal);
+    editor.update(Action::SubmitEditorBuffer, &app_state_with_focus(Focus::Editor)).unwrap();
+    let Action::ShowParameters { sql, bypass, script } = rx.try_recv().unwrap() else {
+      panic!("expected parameters prompt");
+    };
+    assert!(script);
+    assert!(!bypass);
+    assert_eq!(sql.len(), 2);
+    assert!(sql[0].contains("select $1"));
+    assert!(sql[1].contains("select $1"));
+  }
+
+  #[test]
+  fn submit_buffer_prompts_for_mysql_questions_in_script_order() {
+    let mut editor = Editor::new();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    editor.register_action_handler(tx).unwrap();
+    editor.textarea = TextArea::from(["select ?;", "select ?;"]);
+    editor.vim_state = Vim::new(Mode::Normal);
+    let mut state = app_state_with_focus(Focus::Editor);
+    state.driver = crate::cli::Driver::MySql;
+    editor.update(Action::SubmitEditorBuffer, &state).unwrap();
+    let Action::ShowParameters { sql, script, .. } = rx.try_recv().unwrap() else {
+      panic!("expected parameters prompt");
+    };
+    assert!(script);
+    assert_eq!(sql.len(), 2);
+  }
+
+  #[test]
+  fn bypass_submit_prompts_before_confirm() {
+    let mut editor = Editor::new();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    editor.register_action_handler(tx).unwrap();
+    editor.textarea = TextArea::from(["select $1;"]);
+    editor.vim_state = Vim::new(Mode::Normal);
+    editor
+      .update(Action::SubmitEditorQueryBypassParser, &app_state_with_focus(Focus::Editor))
+      .unwrap();
+    let Action::ShowParameters { sql, bypass, script } = rx.try_recv().unwrap() else {
+      panic!("expected parameters prompt");
+    };
+    assert_eq!(sql, ["select $1;"]);
+    assert!(bypass);
+    assert!(!script);
   }
 
   #[test]

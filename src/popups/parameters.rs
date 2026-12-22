@@ -9,13 +9,13 @@ use ratatui::{
 use super::{PopUp, PopUpKind, PopUpPayload};
 use crate::{
   cli::Driver,
-  parameters::{Placeholder, find_placeholders, parameter_fields, substitute},
+  parameters::{Placeholder, script_parameter_plan, substitute_script},
 };
 
 #[derive(Debug)]
 pub struct Parameters {
-  sql: String,
-  placeholders: Vec<Placeholder>,
+  statements: Vec<String>,
+  per_statement_placeholders: Vec<Vec<Placeholder>>,
   fields: Vec<String>,
   values: Vec<String>,
   focused: usize,
@@ -24,11 +24,26 @@ pub struct Parameters {
 }
 
 impl Parameters {
-  pub fn new(sql: String, driver: Driver, bypass: bool, script: bool) -> Self {
-    let placeholders = find_placeholders(&sql, driver);
-    let fields = parameter_fields(&placeholders);
-    let values = vec![String::new(); fields.len()];
-    Self { sql, placeholders, fields, values, focused: 0, bypass, script }
+  pub fn new(
+    sql: Vec<String>,
+    driver: Driver,
+    bypass: bool,
+    script: bool,
+    last_values: &HashMap<String, String>,
+  ) -> Self {
+    let statements = if script { sql } else { vec![sql.join("\n")] };
+    let plan = script_parameter_plan(&statements, driver);
+    let values =
+      plan.fields.iter().map(|field| last_values.get(field).cloned().unwrap_or_default()).collect();
+    Self {
+      statements,
+      per_statement_placeholders: plan.per_statement,
+      fields: plan.fields,
+      values,
+      focused: 0,
+      bypass,
+      script,
+    }
   }
 
   fn focused_value_mut(&mut self) -> Option<&mut String> {
@@ -98,9 +113,12 @@ impl PopUp for Parameters {
         if !self.all_filled() {
           return Ok(None);
         }
-        let filled = substitute(&self.sql, &self.placeholders, &self.values_by_label());
+        let values = self.values_by_label();
+        let statements =
+          substitute_script(&self.statements, &self.per_statement_placeholders, &values);
         Ok(Some(PopUpPayload::SubmitParameters {
-          sql: filled,
+          statements,
+          values,
           bypass: self.bypass,
           script: self.script,
         }))
@@ -182,7 +200,7 @@ mod tests {
   use crate::{cli::Driver, components::app_state_with_focus, focus::Focus};
 
   fn popup() -> Parameters {
-    Parameters::new("select $1, :id".into(), Driver::Postgres, false, false)
+    Parameters::new(vec!["select $1, :id".into()], Driver::Postgres, false, false, &HashMap::new())
   }
 
   fn key(code: KeyCode) -> KeyEvent {
@@ -198,6 +216,17 @@ mod tests {
   fn enter_is_blocked_while_empty() {
     let mut parameters = popup();
     let mut state = app_state_with_focus(Focus::PopUp);
+    let payload = parameters.handle_key_events(key(KeyCode::Enter), &mut state).unwrap();
+    assert!(payload.is_none());
+  }
+
+  #[test]
+  fn enter_is_blocked_for_whitespace_only() {
+    let mut parameters = popup();
+    let mut state = app_state_with_focus(Focus::PopUp);
+    parameters.handle_key_events(key(KeyCode::Char(' ')), &mut state).unwrap();
+    parameters.handle_key_events(key(KeyCode::Tab), &mut state).unwrap();
+    parameters.handle_key_events(key(KeyCode::Char(' ')), &mut state).unwrap();
     let payload = parameters.handle_key_events(key(KeyCode::Enter), &mut state).unwrap();
     assert!(payload.is_none());
   }
@@ -230,10 +259,62 @@ mod tests {
     parameters.handle_key_events(key(KeyCode::Char('2')), &mut state).unwrap();
     let payload = parameters.handle_key_events(key(KeyCode::Enter), &mut state).unwrap();
     match payload {
-      Some(PopUpPayload::SubmitParameters { sql, bypass: false, script: false }) => {
-        assert_eq!(sql, "select 1, 2");
+      Some(PopUpPayload::SubmitParameters { statements, bypass: false, script: false, values }) => {
+        assert_eq!(statements, ["select 1, 2"]);
+        assert_eq!(values.get("$1").map(String::as_str), Some("1"));
+        assert_eq!(values.get(":id").map(String::as_str), Some("2"));
       },
       Some(_) => panic!("expected filled SubmitParameters"),
+      None => panic!("expected a payload"),
+    }
+  }
+
+  #[test]
+  fn last_values_prefill_and_enter() {
+    let last = HashMap::from([("$1".into(), "42".into()), (":id".into(), "NULL".into())]);
+    let mut parameters =
+      Parameters::new(vec!["select $1, :id".into()], Driver::Postgres, false, false, &last);
+    let mut state = app_state_with_focus(Focus::PopUp);
+    assert_eq!(parameters.values, ["42", "NULL"]);
+    let payload = parameters.handle_key_events(key(KeyCode::Enter), &mut state).unwrap();
+    match payload {
+      Some(PopUpPayload::SubmitParameters { statements, .. }) => {
+        assert_eq!(statements, ["select 42, NULL"]);
+      },
+      Some(_) => panic!("expected filled SubmitParameters"),
+      None => panic!("expected a payload"),
+    }
+  }
+
+  #[test]
+  fn script_union_is_one_field_for_shared_dollar() {
+    let parameters = Parameters::new(
+      vec!["select $1;".into(), "select $1;".into()],
+      Driver::Postgres,
+      false,
+      true,
+      &HashMap::new(),
+    );
+    assert_eq!(parameters.fields, ["$1"]);
+    assert_eq!(parameters.statements.len(), 2);
+  }
+
+  #[test]
+  fn script_enter_substitutes_each_statement() {
+    let mut parameters = Parameters::new(
+      vec!["select $1;".into(), "select $1;".into()],
+      Driver::Postgres,
+      false,
+      true,
+      &HashMap::from([("$1".into(), "7".into())]),
+    );
+    let mut state = app_state_with_focus(Focus::PopUp);
+    let payload = parameters.handle_key_events(key(KeyCode::Enter), &mut state).unwrap();
+    match payload {
+      Some(PopUpPayload::SubmitParameters { statements, script: true, .. }) => {
+        assert_eq!(statements, ["select 7;", "select 7;"]);
+      },
+      Some(_) => panic!("expected script SubmitParameters"),
       None => panic!("expected a payload"),
     }
   }
