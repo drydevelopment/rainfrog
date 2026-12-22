@@ -63,6 +63,7 @@ pub enum Action {
   CloseResultTab,
   ClearExecutionLog,
   TriggerCompletion,
+  NavigateToObject, // keybinding unit action (TOML: "NavigateToObject")
   RequestExternalEditor,
   EditQueryExternally(Vec<String>),
   FormatQuery, // keybinding unit action (TOML: "FormatQuery")
@@ -134,6 +135,7 @@ impl Action {
       Action::Quit => "Quit".to_owned(),
       Action::LoadMenu => "Reload Schema".to_owned(),
       Action::TriggerCompletion => "Complete".to_owned(),
+      Action::NavigateToObject => "Go to Object".to_owned(),
       other => other.to_string(),
     }
   }

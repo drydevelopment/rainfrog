@@ -12,10 +12,11 @@ use super::{Component, Frame};
 use crate::{
   action::Action,
   app::AppState,
+  cli::Driver,
   completion::{
     CompletionCandidate, CompletionClient, CompletionCommand, CompletionKind, CompletionRequest,
-    CompletionResponse, CompletionUiEvent, CursorPosition, accepted_insert_text,
-    current_replacement_range, identifier_quote,
+    CompletionResponse, CompletionUiEvent, CursorPosition, ObjectRef, accepted_insert_text,
+    current_replacement_range, identifier_quote, parse_object_ref,
     render::{ViewportState, cursor_anchor, render_dropdown},
     replacement_starts_inside_open_identifier_quote,
   },
@@ -144,6 +145,10 @@ impl Default for Editor<'_> {
   }
 }
 
+pub trait EditorComponent: Component {
+  fn object_at_cursor(&self, driver: Driver) -> Option<ObjectRef>;
+}
+
 impl Editor<'_> {
   pub fn new() -> Self {
     let (completion_command_tx, _) = mpsc::unbounded_channel();
@@ -255,6 +260,23 @@ impl Editor<'_> {
       return Some(selection.yank_text().split('\n').map(str::to_owned).collect());
     }
     None
+  }
+
+  pub fn object_at_cursor(&self, driver: Driver) -> Option<ObjectRef> {
+    if let Some(lines) = self.visual_selection_lines() {
+      let mut non_empty = lines.iter().map(|line| line.trim()).filter(|line| !line.is_empty());
+      if let (Some(line), None) = (non_empty.next(), non_empty.next())
+        && let Some(object) = parse_object_ref(line, driver)
+      {
+        return Some(object);
+      }
+    }
+    let cursor = self.textarea.cursor();
+    crate::completion::object_at_cursor(
+      &self.textarea.lines().join("\n"),
+      CursorPosition { row: cursor.0, col: cursor.1 },
+      driver,
+    )
   }
 
   fn submit_intent(&self, driver: crate::cli::Driver) -> SubmitIntent {
@@ -809,6 +831,12 @@ fn extend_visual_line_highlight(buf: &mut Buffer, inner: Rect, select_style: Sty
     for x in first..inner.right() {
       buf[(x, y)].set_bg(select_bg);
     }
+  }
+}
+
+impl EditorComponent for Editor<'_> {
+  fn object_at_cursor(&self, driver: Driver) -> Option<ObjectRef> {
+    Editor::object_at_cursor(self, driver)
   }
 }
 
@@ -1630,11 +1658,36 @@ mod tests {
     let rendered: String =
       terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect();
     assert!(rendered.contains("F5"), "empty editor should hint F5: {rendered}");
+    assert!(!rendered.contains("F3"), "F3 must stay off the 50-column hint: {rendered}");
+    assert!(!rendered.contains("F2"), "F2 must stay off the 50-column hint: {rendered}");
     editor.textarea.insert_str("select 1");
     terminal.draw(|frame| editor.draw(frame, frame.area(), &state).unwrap()).unwrap();
     let rendered: String =
       terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect();
     assert!(!rendered.contains("Run current"), "hint should disappear after typing");
+  }
+
+  #[test]
+  fn object_at_cursor_reads_the_identifier_under_the_caret() {
+    let mut editor = Editor::new();
+    editor.textarea = TextArea::from(["select users from t"]);
+    editor.textarea.move_cursor(CursorMove::Jump(0, 9));
+    let object = editor.object_at_cursor(Driver::Postgres).unwrap();
+    assert_eq!(object.schema, None);
+    assert_eq!(object.name, "users");
+  }
+
+  #[test]
+  fn object_at_cursor_uses_a_visual_one_liner() {
+    let mut editor = Editor::new();
+    editor.textarea = TextArea::from(["select public.users from t"]);
+    editor.textarea.move_cursor(CursorMove::Jump(0, 7));
+    editor.textarea.start_selection();
+    editor.textarea.move_cursor(CursorMove::Jump(0, 19));
+    editor.vim_state = Vim::new(Mode::Visual);
+    let object = editor.object_at_cursor(Driver::Postgres).unwrap();
+    assert_eq!(object.schema.as_deref(), Some("public"));
+    assert_eq!(object.name, "users");
   }
 
   #[test]

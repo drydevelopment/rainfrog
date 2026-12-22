@@ -22,7 +22,7 @@ use crate::{
   components::{
     Component, ComponentImpls,
     data::{Data, DataComponent},
-    editor::Editor,
+    editor::{Editor, EditorComponent},
     favorites::{FavoriteEntries, Favorites},
     history::History,
     menu::{Menu, MenuComponent},
@@ -142,7 +142,7 @@ pub struct AppState {
 
 pub struct Components<'a> {
   pub menu: Box<dyn MenuComponent<'a>>,
-  pub editor: Box<dyn Component>,
+  pub editor: Box<dyn EditorComponent>,
   pub history: Box<dyn Component>,
   pub data: Box<dyn DataComponent<'a>>,
   pub favorites: Box<dyn Component>,
@@ -1221,6 +1221,22 @@ impl App {
             let preview_query = menu_preview_sql(database.as_ref(), preview_type, target);
             for next in menu_preview_actions(preview_query) {
               action_tx.send(next)?;
+            }
+          },
+          Action::NavigateToObject => {
+            match self.components.editor.object_at_cursor(self.state.driver) {
+              Some(object) if self.components.menu.select_object(&object) => {
+                self.set_focus(Focus::Menu);
+              },
+              Some(object) => {
+                self.set_data_state(
+                  Some(Err(eyre!("No schema object named '{}'.", object.display()))),
+                  None,
+                );
+              },
+              None => {
+                self.set_data_state(Some(Err(eyre!("No schema object under the caret."))), None);
+              },
             }
           },
 
