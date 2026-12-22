@@ -885,10 +885,27 @@ mod tests {
       "F4 must not leave a password popup"
     );
     let editor = c.keybindings.get(&Focus::Editor).unwrap();
+    assert_eq!(editor.get(&parse_key_sequence("<F2>").unwrap()), Some(&Action::ShowConsoleChooser));
+    assert_eq!(editor.get(&parse_key_sequence("<F3>").unwrap()), Some(&Action::NavigateToObject));
+    assert_eq!(editor.get(&parse_key_sequence("<Ctrl-b>").unwrap()), None);
     assert_eq!(editor.get(&parse_key_sequence("<F5>").unwrap()), Some(&Action::SubmitEditorQuery));
     assert_eq!(
       editor.get(&parse_key_sequence("<Ctrl-enter>").unwrap()),
       Some(&Action::SubmitEditorQuery)
+    );
+    assert_eq!(
+      editor.get(&parse_key_sequence("<F7>").unwrap()),
+      Some(&Action::SubmitEditorQueryBypassParser)
+    );
+    assert_eq!(editor.get(&parse_key_sequence("<F8>").unwrap()), Some(&Action::FormatQuery));
+    assert_eq!(editor.get(&parse_key_sequence("<F9>").unwrap()), Some(&Action::SubmitEditorBuffer));
+    assert_eq!(
+      editor.get(&parse_key_sequence("<F10>").unwrap()),
+      Some(&Action::ExplainEditorQuery)
+    );
+    assert_eq!(
+      editor.get(&parse_key_sequence("<Shift-F10>").unwrap()),
+      Some(&Action::ExplainAnalyzeEditorQuery)
     );
     let data = c.keybindings.get(&Focus::Data).unwrap();
     assert_eq!(data.get(&parse_key_sequence("[").unwrap()), Some(&Action::PrevResultTab));
