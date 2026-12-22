@@ -167,6 +167,7 @@ fn help_lines(focus: Focus, config: &Config) -> Vec<String> {
   if focus == Focus::Menu {
     lines.push(String::new());
     lines.push("Connections".to_owned());
+    lines.push("  F4  Jump to the Connections list".to_owned());
     lines.push("  H L  Move between Connections, Schema, and objects".to_owned());
     lines.push("  ENTER  Switch to the selected profile (current name is a no-op)".to_owned());
     lines.push("  Y  Copy the focused profile name".to_owned());
@@ -216,6 +217,7 @@ mod tests {
     assert!(body.contains("Schema"));
     assert!(body.contains("Connections"));
     assert!(body.contains("F4"));
+    assert!(body.contains("Jump to the Connections list"));
     assert!(body.contains("H L"));
     assert!(body.contains("ENTER"));
     assert!(!body.contains("SwitchConnection"));

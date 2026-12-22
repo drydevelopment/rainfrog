@@ -497,11 +497,11 @@ characters.
 | ---------------------------- | ------------------------------- |
 | `Ctrl+c`                     | quit program                    |
 | `Alt+1`                      | change focus to menu            |
-| `F4`                         | focus Connections in Schema     |
 | `Alt+2`                      | change focus to query editor    |
 | `Alt+3`                      | change focus to results         |
 | `Alt+4`                      | change focus to query history   |
 | `Alt+5`                      | change focus to query favorites |
+| `F4`                         | focus Connections in Schema     |
 | `Tab`                        | cycle focus forwards            |
 | `Shift+Tab`                  | cycle focus backwards           |
 | `Alt+-`                      | decrease focused section size   |
