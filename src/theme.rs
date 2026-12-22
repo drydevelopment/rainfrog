@@ -152,4 +152,17 @@ mod tests {
     .unwrap();
     assert_eq!(config.theme.focus, Color::Green);
   }
+
+  #[test]
+  fn named_green_is_color_green_not_indexed() {
+    let config: Config = toml::from_str(
+      r#"
+        [theme]
+        focus = "green"
+      "#,
+    )
+    .unwrap();
+    assert_eq!(config.theme.focus, Color::Green);
+    assert_ne!(config.theme.focus, Color::Indexed(2));
+  }
 }

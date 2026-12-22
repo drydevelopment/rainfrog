@@ -25,7 +25,7 @@ pub enum SelectionMode {
   Copied,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct ScrollTable<'a> {
   table: Table<'a>,
   parent_area: Rect,
@@ -41,6 +41,7 @@ pub struct ScrollTable<'a> {
   max_y_offset: usize,
   selection_mode: Option<SelectionMode>,
   data_row_offset: u16,
+  selection: Color,
 }
 
 impl<'a> ScrollTable<'a> {
@@ -60,6 +61,7 @@ impl<'a> ScrollTable<'a> {
       max_y_offset: 0,
       selection_mode: None,
       data_row_offset: 0,
+      selection: Color::LightBlue,
     }
   }
 
@@ -256,8 +258,15 @@ impl<'a> ScrollTable<'a> {
   }
 }
 
+impl Default for ScrollTable<'_> {
+  fn default() -> Self {
+    Self::new()
+  }
+}
+
 impl Component for ScrollTable<'_> {
   fn draw(&mut self, f: &mut Frame<'_>, area: Rect, app_state: &AppState) -> Result<()> {
+    self.selection = app_state.theme.selection;
     self.parent_area = area;
     let render_area = self.block.inner_if_some(area);
     self.pg_height = std::cmp::min(self.max_height, render_area.height).saturating_sub(3);
@@ -369,7 +378,7 @@ impl Widget for Renderer<'_> {
             && content_y == scrollable.data_row_offset
             && scrollable.is_within_selected_column(content_x);
         let style = if should_highlight {
-          Style::default().fg(Color::LightBlue).reversed().bold().italic()
+          Style::default().fg(scrollable.selection).reversed().bold().italic()
         } else {
           cell.style()
         };

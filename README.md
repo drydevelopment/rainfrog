@@ -673,7 +673,7 @@ omitted keys keep today's colors. there is no in-app picker.
 | `string` | cyan | string literals |
 | `number` | light yellow | numbers |
 | `line_number` | yellow | editor gutter |
-| `selection` | light blue | visual-line |
+| `selection` | light blue | visual-line, result row, cell highlight |
 | `statement` | dark gray | current-statement background |
 | `ok` | green | Output success |
 | `error` | red | Output error, danger popup |

@@ -1042,6 +1042,7 @@ impl Component for Editor<'_> {
     self.textarea.set_cursor_line_style(Style::default().not_underlined());
     self.textarea.set_hard_tab_indent(false);
     self.textarea.set_tab_length(2);
+    self.textarea.set_selection_style(Style::default().bg(theme.selection));
     f.render_widget(&self.textarea, area);
     let gutter_width = self.textarea.lines().len().max(1).ilog10() as u16 + 3;
     if self.vim_state.mode == Mode::VisualLine {
@@ -1200,6 +1201,36 @@ mod tests {
       found_last = true;
     }
     assert!(found_last, "second query line should be visible");
+  }
+
+  #[test]
+  fn visual_line_uses_theme_selection() {
+    let mut editor = Editor::new();
+    editor.textarea = TextArea::from(["select 1;"]);
+    let mut state = app_state_with_focus(Focus::Editor);
+    state.theme.selection = Color::Cyan;
+    editor.transition_vim_state(char_input('V'), &state).unwrap();
+
+    let mut terminal = Terminal::new(TestBackend::new(40, 8)).unwrap();
+    terminal.draw(|frame| editor.draw(frame, frame.area(), &state).unwrap()).unwrap();
+
+    let buf = terminal.backend().buffer();
+    let mut highlighted_row = None;
+    for y in 0..buf.area.height {
+      let row: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
+      if row.contains("select 1;") {
+        highlighted_row = Some(y);
+        break;
+      }
+    }
+    let y = highlighted_row.expect("query line should be visible");
+    let selected: Vec<u16> =
+      (0..buf.area.width).filter(|&x| buf[(x, y)].bg == Color::Cyan).collect();
+    assert!(!selected.is_empty(), "visual-line should use [theme] selection");
+    assert!(
+      (0..buf.area.width).all(|x| buf[(x, y)].bg != Color::LightBlue),
+      "default LightBlue must not win over [theme] selection"
+    );
   }
 
   fn response(candidates: &[&str]) -> CompletionResponse {
