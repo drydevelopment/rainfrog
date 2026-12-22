@@ -25,6 +25,7 @@ pub mod confirm_script;
 pub mod confirm_tx;
 pub mod confirm_yank;
 pub mod execute_chooser;
+pub mod export_chooser;
 pub mod exporting;
 pub mod help;
 pub mod name_favorite;
@@ -42,13 +43,18 @@ pub enum PopUpPayload {
   RollbackTx,
   ConfirmQuery(String),
   ConfirmBypass(String),
-  ConfirmExport(bool),
+  ConfirmExport {
+    confirmed: bool,
+    format: crate::action::ExportFormat,
+    headers: bool,
+  },
   ConfirmYank(bool),
   NamedFavorite(String, Vec<String>),
   SubmitQuery {
     query: String,
     bypass: bool,
     buffer: bool,
+    wrap: Option<crate::action::ExplainWrapMode>,
   },
   ConfirmScript {
     statements: Vec<String>,
@@ -59,6 +65,11 @@ pub enum PopUpPayload {
     values: HashMap<String, String>,
     bypass: bool,
     script: bool,
+  },
+  ChooseExport {
+    format: crate::action::ExportFormat,
+    row_count: i64,
+    headers: bool,
   },
 }
 
