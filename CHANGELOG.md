@@ -16,9 +16,11 @@ Fork versions are `{upstream}-dry.N` (for example `0.4.7-dry.1`): fork cut `N` o
 - F9 / run-buffer (and the execute chooser’s Entire Buffer) opens one Parameters dialog for the script, substitutes per statement, then runs the filled SQL ([#15](https://github.com/drydevelopment/rainfrog/issues/15)).
 - Scratch consoles in the Query editor: F2 opens a list to switch, create, or close buffers. A nested tab strip appears when more than one console is open.
 - Rename a console with `r` in the F2 list (unique names). Each console remembers the last SQL it submitted. New is refused at 10 consoles.
+- Schema table DDL (`d`) shows `CREATE TABLE` for Postgres, SQLite, and MySQL (best-effort on DuckDB and Oracle).
 
 ### Changed
 
+- Schema preview (rows, columns, constraints, indexes, policies, DDL) no longer replaces the query editor. Results still append a tab.
 - Parameters overlay pre-fills last values for this session. F7 bypass still tokenizes and prompts before ConfirmBypass ([#15](https://github.com/drydevelopment/rainfrog/issues/15)).
 - Export headers can be turned off with `h` in the chooser; hang confirm only at 10,000+ rows ([#14](https://github.com/drydevelopment/rainfrog/issues/14)).
 - MySQL-style EXPLAIN stays a result grid; single-column plan text keeps indent ([#13](https://github.com/drydevelopment/rainfrog/issues/13)).

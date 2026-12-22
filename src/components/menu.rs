@@ -316,6 +316,18 @@ impl Menu {
     Ok(())
   }
 
+  fn send_preview(&self, preview: MenuPreview) -> Result<()> {
+    if let Some(item) = self.selected_item()
+      && let Some((schema, _)) = self.table_map.get_index(self.schema_index)
+    {
+      self.command_tx.as_ref().unwrap().send(Action::MenuPreview(
+        preview,
+        MenuTarget { schema: schema.clone(), name: item.name.clone(), kind: item.kind.clone() },
+      ))?;
+    }
+    Ok(())
+  }
+
   fn copied_schema_name(&self, schema: &str) -> bool {
     matches!(self.copied_target.as_ref(), Some(CopiedMenuTarget::Schema(copied_schema)) if copied_schema == schema)
   }
@@ -452,10 +464,9 @@ impl Component for Menu {
             KeyCode::Char('G') => self.scroll_bottom(),
             KeyCode::Char('R') => self.command_tx.as_ref().unwrap().send(Action::LoadMenu)?,
             KeyCode::Char('y') => self.copy_focused_name()?,
+            KeyCode::Char('d') => self.send_preview(MenuPreview::Definition)?,
             KeyCode::Char('1') | KeyCode::Char('2') | KeyCode::Char('3') | KeyCode::Char('4') => {
-              if let Some(item) = self.selected_item()
-                && let Some((schema, _)) = self.table_map.get_index(self.schema_index)
-              {
+              if let Some(item) = self.selected_item() {
                 let preview = match (key.code, item.kind.clone()) {
                   (KeyCode::Char('1'), MenuItemKind::Table)
                   | (KeyCode::Char('1'), MenuItemKind::View { .. }) => Some(MenuPreview::Columns),
@@ -466,14 +477,7 @@ impl Component for Menu {
                   _ => None,
                 };
                 if let Some(preview) = preview {
-                  self.command_tx.as_ref().unwrap().send(Action::MenuPreview(
-                    preview,
-                    MenuTarget {
-                      schema: schema.clone(),
-                      name: item.name.clone(),
-                      kind: item.kind.clone(),
-                    },
-                  ))?;
+                  self.send_preview(preview)?;
                 }
               }
             },
@@ -486,17 +490,12 @@ impl Component for Menu {
           self.search_focused = false;
         } else if self.menu_focus == MenuFocus::Schema {
           self.change_focus(MenuFocus::Tables);
-        } else if let Some(item) = self.selected_item()
-          && let Some((schema, _)) = self.table_map.get_index(self.schema_index)
-        {
-          let preview = match item.kind.clone() {
+        } else if let Some(item) = self.selected_item() {
+          let preview = match item.kind {
             MenuItemKind::Function => MenuPreview::Definition,
             _ => MenuPreview::Rows,
           };
-          self.command_tx.as_ref().unwrap().send(Action::MenuPreview(
-            preview,
-            MenuTarget { schema: schema.clone(), name: item.name.clone(), kind: item.kind.clone() },
-          ))?;
+          self.send_preview(preview)?;
         }
       },
       KeyCode::Esc => self.reset_search(),
@@ -628,6 +627,11 @@ impl Component for Menu {
                         " ├[...] Rows"
                       } else {
                         " ├[ENTER] Rows"
+                      }),
+                      Line::from(if app_state.query_task_running {
+                        " ├[...] DDL"
+                      } else {
+                        " ├[d] DDL"
                       }),
                       Line::from(if app_state.query_task_running {
                         " ├[...] Columns"
@@ -769,7 +773,7 @@ mod tests {
       rows: vec![vec!["public".into(), "users".into(), "table".into()]],
       rows_affected: None,
     })));
-    let backend = ratatui::backend::TestBackend::new(40, 16);
+    let backend = ratatui::backend::TestBackend::new(40, 18);
     let mut terminal = ratatui::Terminal::new(backend).unwrap();
     terminal
       .draw(|frame| {
@@ -779,6 +783,7 @@ mod tests {
     let rendered: String =
       terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect();
     assert!(rendered.contains("Rows"));
+    assert!(rendered.contains("DDL"));
     assert!(rendered.contains("RLS Policies"));
   }
 
@@ -929,5 +934,85 @@ mod tests {
       .unwrap();
 
     assert_eq!(menu.search.as_deref(), Some("user"));
+  }
+
+  fn menu_with_public_users() -> (Menu, tokio::sync::mpsc::UnboundedReceiver<Action>) {
+    let mut menu = Menu::new();
+    menu.set_table_list(Some(Ok(Rows {
+      headers: Vec::new(),
+      rows: vec![vec!["public".into(), "users".into(), "table".into()]],
+      rows_affected: None,
+    })));
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    menu.register_action_handler(tx).unwrap();
+    (menu, rx)
+  }
+
+  fn users_definition() -> Action {
+    Action::MenuPreview(
+      MenuPreview::Definition,
+      MenuTarget { schema: "public".into(), name: "users".into(), kind: MenuItemKind::Table },
+    )
+  }
+
+  #[test]
+  fn d_previews_table_definition() {
+    let (mut menu, mut rx) = menu_with_public_users();
+    menu
+      .handle_key_events(
+        KeyEvent::new(KeyCode::Char('d'), crossterm::event::KeyModifiers::NONE),
+        &app_state_with_focus(Focus::Menu),
+      )
+      .unwrap();
+    assert_eq!(rx.try_recv().unwrap(), users_definition());
+  }
+
+  #[test]
+  fn d_previews_view_definition() {
+    let mut menu = Menu::new();
+    menu.set_table_list(Some(Ok(Rows {
+      headers: Vec::new(),
+      rows: vec![vec!["public".into(), "active_users".into(), "view".into()]],
+      rows_affected: None,
+    })));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    menu.register_action_handler(tx).unwrap();
+    menu
+      .handle_key_events(
+        KeyEvent::new(KeyCode::Char('d'), crossterm::event::KeyModifiers::NONE),
+        &app_state_with_focus(Focus::Menu),
+      )
+      .unwrap();
+    assert_eq!(
+      rx.try_recv().unwrap(),
+      Action::MenuPreview(
+        MenuPreview::Definition,
+        MenuTarget {
+          schema: "public".into(),
+          name: "active_users".into(),
+          kind: MenuItemKind::View { materialized: false },
+        },
+      )
+    );
+  }
+
+  #[test]
+  fn d_while_searching_does_not_preview() {
+    let (mut menu, mut rx) = menu_with_public_users();
+    let focus = app_state_with_focus(Focus::Menu);
+    menu
+      .handle_key_events(
+        KeyEvent::new(KeyCode::Char('/'), crossterm::event::KeyModifiers::NONE),
+        &focus,
+      )
+      .unwrap();
+    menu
+      .handle_key_events(
+        KeyEvent::new(KeyCode::Char('d'), crossterm::event::KeyModifiers::NONE),
+        &focus,
+      )
+      .unwrap();
+    assert!(rx.try_recv().is_err());
+    assert_eq!(menu.search.as_deref(), Some("d"));
   }
 }
