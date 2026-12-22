@@ -501,6 +501,9 @@ characters.
 | `Shift+Tab`                  | cycle focus backwards           |
 | `Alt+-`                      | decrease focused section size   |
 | `Alt++`                      | increase focused section size   |
+| `F11`                        | hide / show Schema              |
+| `?`, `F1`                    | Help overlay                    |
+| `:`                          | Commands (Insert `:` types a colon) |
 | `q`, `Alt+q` in query editor | abort current query             |
 
 <!-- TOC --><a name="menu-list-of-schemas-and-tables"></a>
@@ -537,6 +540,7 @@ Vim keybindings in rainfrog can be found at [vim.rs](./src/vim.rs).
 | `F5`, `Ctrl+Enter` | Run the statement under the caret      |
 | `F9`              | Run every statement in the buffer      |
 | `?`, `F1`         | Help overlay for the focused pane      |
+| `:`               | Commands (Normal; Insert `:` types a colon) |
 | `F6`              | Edit query in external editor          |
 | `F7`              | Bypass parser to execute query (cannot rollback, no validation) |
 | `F8`              | Format the query editor buffer         |
@@ -654,6 +658,28 @@ Vim keybindings in rainfrog can be found at [vim.rs](./src/vim.rs).
 | `Backspace`               | change selection mode outwards |
 | `y`                       | copy selection                 |
 | `Esc`                     | stop selecting                 |
+
+<!-- TOC --><a name="theme"></a>
+#### theme
+
+optional `[theme]` keys in [`.config/rainfrog_config.toml`](./.config/rainfrog_config.toml).
+omitted keys keep today's colors. there is no in-app picker.
+
+| token | default | used for |
+| ----- | ------- | -------- |
+| `focus` | green | focused border, selected tab, footer keys |
+| `muted` | dark gray | unfocused chrome, comments, timestamps |
+| `keyword` | magenta | SQL keywords |
+| `string` | cyan | string literals |
+| `number` | light yellow | numbers |
+| `line_number` | yellow | editor gutter |
+| `selection` | light blue | visual-line |
+| `statement` | dark gray | current-statement background |
+| `ok` | green | Output success |
+| `error` | red | Output error, danger popup |
+| `warn` | yellow | confirm popup, cancelled |
+| `list` | white | list popup frame |
+| `help` | gray | Help frame |
 
 <!-- TOC --><a name="exports"></a>
 ## exports

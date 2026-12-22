@@ -24,6 +24,7 @@ use crate::{
   focus::Focus,
   formatter,
   sql_script::{self, ExecuteChoice},
+  theme::Theme,
   tui::Event,
   vim::{Mode, Transition, Vim},
 };
@@ -580,8 +581,6 @@ impl Editor<'_> {
   }
 }
 
-const STATEMENT_BG: Color = Color::DarkGray;
-
 fn gutter_line_number(gutter: &str) -> Option<usize> {
   let digits: String = gutter.chars().filter(|c| c.is_ascii_digit()).collect();
   digits.parse().ok()
@@ -594,10 +593,11 @@ fn highlight_statement_rows(
   last_row: usize,
   gutter_width: u16,
   focused: bool,
+  theme: &Theme,
 ) {
-  let bg = STATEMENT_BG;
-  let number_fg = if focused { Color::Yellow } else { Color::Gray };
-  let bar_fg = if focused { Color::Green } else { Color::Gray };
+  let bg = theme.statement;
+  let number_fg = if focused { theme.line_number } else { Color::Gray };
+  let bar_fg = if focused { theme.focus } else { Color::Gray };
   let mut painting = false;
   for y in inner.y..inner.bottom() {
     let gutter: String =
@@ -622,7 +622,7 @@ fn highlight_statement_rows(
       if buf[(x, y)].symbol().chars().any(|c| c.is_ascii_digit()) {
         buf[(x, y)].set_fg(number_fg);
       } else {
-        buf[(x, y)].set_fg(Color::DarkGray);
+        buf[(x, y)].set_fg(theme.muted);
       }
     }
   }
@@ -731,7 +731,13 @@ fn classify_sql_line(line: &str, in_block_comment: &mut bool) -> Vec<SqlStyle> {
   out
 }
 
-fn highlight_sql_syntax(buf: &mut Buffer, inner: Rect, lines: &[String], gutter_width: u16) {
+fn highlight_sql_syntax(
+  buf: &mut Buffer,
+  inner: Rect,
+  lines: &[String],
+  gutter_width: u16,
+  theme: &Theme,
+) {
   let mut in_block_comment = false;
   let styles: Vec<Vec<SqlStyle>> =
     lines.iter().map(|line| classify_sql_line(line, &mut in_block_comment)).collect();
@@ -759,16 +765,16 @@ fn highlight_sql_syntax(buf: &mut Buffer, inner: Rect, lines: &[String], gutter_
       if let Some(style) = row_styles.get(char_index) {
         match style {
           SqlStyle::Comment => {
-            buf[(x, y)].set_fg(Color::DarkGray);
+            buf[(x, y)].set_fg(theme.muted);
           },
           SqlStyle::String => {
-            buf[(x, y)].set_fg(Color::Cyan);
+            buf[(x, y)].set_fg(theme.string);
           },
           SqlStyle::Number => {
-            buf[(x, y)].set_fg(Color::LightYellow);
+            buf[(x, y)].set_fg(theme.number);
           },
           SqlStyle::Keyword => {
-            buf[(x, y)].set_style(Style::default().fg(Color::Magenta).bold());
+            buf[(x, y)].set_style(Style::default().fg(theme.keyword).bold());
           },
           SqlStyle::Other => {},
         }
@@ -782,7 +788,7 @@ fn editor_is_empty(textarea: &TextArea<'_>) -> bool {
   textarea.lines().iter().all(|line| line.is_empty())
 }
 
-fn paint_empty_editor_hint(buf: &mut Buffer, inner: Rect, gutter_width: u16) {
+fn paint_empty_editor_hint(buf: &mut Buffer, inner: Rect, gutter_width: u16, theme: &Theme) {
   let hint = "F5 Run current · F9 Run buffer · F8 Format";
   let y = inner.y;
   let start_x = inner.x.saturating_add(gutter_width);
@@ -791,14 +797,14 @@ fn paint_empty_editor_hint(buf: &mut Buffer, inner: Rect, gutter_width: u16) {
     if x >= inner.right() {
       break;
     }
-    buf[(x, y)].set_char(ch).set_fg(Color::DarkGray);
+    buf[(x, y)].set_char(ch).set_fg(theme.muted);
   }
 }
 
-fn extend_visual_line_highlight(buf: &mut Buffer, inner: Rect, select_style: Style) {
+fn extend_visual_line_highlight(buf: &mut Buffer, inner: Rect, select_style: Style, theme: &Theme) {
   let select_bg = match select_style.bg {
     Some(color) if color != Color::Reset => color,
-    _ => Color::LightBlue,
+    _ => theme.selection,
   };
   for y in inner.y..inner.bottom() {
     let first = (inner.x..inner.right())
@@ -1022,17 +1028,14 @@ impl Component for Editor<'_> {
     self.drain_completion_responses();
     let focused = app_state.focus == Focus::Editor;
 
-    let block = self.vim_state.mode.block().border_style(if focused {
-      Style::new().green()
-    } else {
-      Style::new().dim()
-    });
+    let theme = &app_state.theme;
+    let block = self.vim_state.mode.block().border_style(theme.focused_border(focused));
     let inner = block.inner(area);
 
     self.textarea.set_cursor_style(self.cursor_style);
     self.textarea.set_block(block);
     self.textarea.set_line_number_style(if focused {
-      Style::default().fg(Color::Yellow)
+      Style::default().fg(theme.line_number)
     } else {
       Style::new().dim()
     });
@@ -1042,13 +1045,13 @@ impl Component for Editor<'_> {
     f.render_widget(&self.textarea, area);
     let gutter_width = self.textarea.lines().len().max(1).ilog10() as u16 + 3;
     if self.vim_state.mode == Mode::VisualLine {
-      extend_visual_line_highlight(f.buffer_mut(), inner, self.textarea.selection_style());
+      extend_visual_line_highlight(f.buffer_mut(), inner, self.textarea.selection_style(), theme);
     } else if let Some((first, last)) = self.current_statement_rows(app_state.driver) {
-      highlight_statement_rows(f.buffer_mut(), inner, first, last, gutter_width, focused);
+      highlight_statement_rows(f.buffer_mut(), inner, first, last, gutter_width, focused, theme);
     }
-    highlight_sql_syntax(f.buffer_mut(), inner, self.textarea.lines(), gutter_width);
+    highlight_sql_syntax(f.buffer_mut(), inner, self.textarea.lines(), gutter_width, theme);
     if editor_is_empty(&self.textarea) {
-      paint_empty_editor_hint(f.buffer_mut(), inner, gutter_width);
+      paint_empty_editor_hint(f.buffer_mut(), inner, gutter_width, theme);
     }
     if focused && self.vim_state.mode == Mode::Insert && self.completion.is_visible() {
       let screen_cursor = self.textarea.screen_cursor();
@@ -1604,7 +1607,7 @@ mod tests {
     terminal.draw(|frame| editor.draw(frame, frame.area(), &state).unwrap()).unwrap();
 
     let buf = terminal.backend().buffer();
-    let highlight = STATEMENT_BG;
+    let highlight = crate::theme::Theme::default().statement;
     let mut found = false;
     for y in 0..buf.area.height {
       let row: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
@@ -1643,6 +1646,8 @@ mod tests {
     let rendered: String =
       terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect();
     assert!(rendered.contains("F5"), "empty editor should hint F5: {rendered}");
+    assert!(rendered.contains("F9") && rendered.contains("F8"), "{rendered}");
+    assert!(!rendered.contains("F11"), "empty-editor hint must not grow F11: {rendered}");
     editor.textarea.insert_str("select 1");
     terminal.draw(|frame| editor.draw(frame, frame.area(), &state).unwrap()).unwrap();
     let rendered: String =

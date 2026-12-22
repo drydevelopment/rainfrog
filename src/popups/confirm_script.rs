@@ -57,6 +57,6 @@ mod tests {
   fn confirm_script_uses_a_red_border() {
     let popup = ConfirmScript::new(vec!["drop t;".into()], vec!["DROP".into()], false);
     assert_eq!(popup.kind(), PopUpKind::Danger);
-    assert_eq!(popup.border_style().fg, Some(Color::Red));
+    assert_eq!(popup.border_style(&crate::theme::Theme::default()).fg, Some(Color::Red));
   }
 }

@@ -171,7 +171,11 @@ fn help_lines(focus: Focus, config: &Config) -> Vec<String> {
     lines.push("  h j k l  motions; w/b/e words; V visual-line; yy/dd/p yank/cut/put".to_owned());
     lines.push("  j/k move by line; J joins; p pastes after, P before".to_owned());
     lines.push("  Insert: ESC normal. F1 opens Help (`?` inserts a question mark).".to_owned());
+    lines.push("  Insert `:` types a colon (`::int`, `:id`).".to_owned());
   }
+  lines.push(String::new());
+  lines.push("Theme".to_owned());
+  lines.push("  Colors live in `[theme]` in rainfrog_config.toml.".to_owned());
   lines
 }
 
@@ -195,6 +199,10 @@ mod tests {
     assert!(!body.contains("SubmitEditorQuery"));
     assert!(!body.contains("ShowCommandPalette"));
     assert!(body.contains("Commands"));
+    assert!(body.contains("F11"));
+    assert!(body.contains("Toggle Schema"));
+    assert!(body.contains("[theme]"));
+    assert!(body.contains("Insert `:` types a colon"));
     assert!(!body.contains("src/vim.rs"));
     assert!(body.contains("  h j k l"));
   }

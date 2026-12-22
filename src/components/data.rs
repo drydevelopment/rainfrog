@@ -23,6 +23,7 @@ use crate::{
   config::Config,
   database::{Rows, header_to_vec, statement_type_string},
   focus::Focus,
+  theme::Theme,
   utils::get_export_dir,
 };
 
@@ -183,12 +184,12 @@ fn error_text(error: &eyre::Report) -> String {
   format!("{error:#}")
 }
 
-fn format_execution_log(lines: &[ExecutionLogLine]) -> Text<'static> {
+fn format_execution_log(lines: &[ExecutionLogLine], theme: &Theme) -> Text<'static> {
   let mut out = Vec::new();
   for line in lines {
     match line {
       ExecutionLogLine::Separator(text) => {
-        out.push(Line::from(Span::styled(text.clone(), Style::default().fg(Color::DarkGray))));
+        out.push(Line::from(Span::styled(text.clone(), Style::default().fg(theme.muted))));
       },
       ExecutionLogLine::Entry(entry) => {
         let time = entry.timestamp.format("%H:%M:%S");
@@ -206,13 +207,13 @@ fn format_execution_log(lines: &[ExecutionLogLine]) -> Text<'static> {
             };
             out.push(Line::from(Span::styled(
               format!("           {rows}  {duration}"),
-              Style::default().fg(Color::Green),
+              Style::default().fg(theme.ok),
             )));
           },
           LogStatus::Error(message) => {
             out.push(Line::from(Span::styled(
               format!("           ERROR: {message}  {duration}"),
-              Style::default().fg(Color::Red),
+              Style::default().fg(theme.error),
             )));
           },
         }
@@ -706,7 +707,9 @@ impl<'a> SettableDataTable<'a> for Data<'a> {
             .header(header_row)
             .style(Style::default())
             .column_spacing(COLUMN_SPACING)
-            .row_highlight_style(Style::default().fg(Color::LightBlue).reversed().bold());
+            .row_highlight_style(
+              Style::default().fg(self.config.theme.selection).reversed().bold(),
+            );
           tab.scrollable.set_table(buf_table, column_widths, rows.rows.len(), data_row_offset);
           tab.state = DataState::HasResults(rows);
           self.push_result_tab(tab);
@@ -1025,9 +1028,9 @@ impl Component for Data<'_> {
     if self.view == DataPaneView::Output {
       let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(if focused { Style::new().green() } else { Style::new().dim() })
+        .border_style(app_state.theme.focused_border(focused))
         .title(self.pane_title_line(&focus_hint, "", app_state));
-      let text = format_execution_log(&app_state.execution_log);
+      let text = format_execution_log(&app_state.execution_log, &app_state.theme);
       let line_count = text.lines.len() as u16;
       let inner_height = block.inner(area).height;
       let max_offset = line_count.saturating_sub(inner_height);
@@ -1044,7 +1047,7 @@ impl Component for Data<'_> {
     let extra = self.results_title_extra();
     let block = Block::default()
       .borders(Borders::ALL)
-      .border_style(if focused { Style::new().green() } else { Style::new().dim() })
+      .border_style(app_state.theme.focused_border(focused))
       .title(self.pane_title_line(&focus_hint, &extra, app_state));
     let inner_area = block.inner(area);
     f.render_widget(block, area);
@@ -1060,7 +1063,7 @@ impl Component for Data<'_> {
       self.tab_strip = Some(chunks[0]);
       let titles = self.tab_titles();
       let tabs = Tabs::new(titles)
-        .highlight_style(Style::new().fg(Color::Green).reversed())
+        .highlight_style(Style::new().fg(app_state.theme.focus).reversed())
         .select(self.selected.min(self.tabs.len().saturating_sub(1)))
         .padding(RESULT_TAB_PADDING_LEFT, RESULT_TAB_PADDING_RIGHT)
         .divider(RESULT_TAB_DIVIDER);
@@ -1135,7 +1138,7 @@ impl<'a> Data<'a> {
       DataState::Error(e) => {
         f.render_widget(
           Paragraph::new(error_text(e))
-            .style(Style::default().fg(Color::Red))
+            .style(Style::default().fg(app_state.theme.error))
             .wrap(Wrap { trim: true }),
           area,
         );
@@ -1146,13 +1149,13 @@ impl<'a> Data<'a> {
           None => "Loading…".to_owned(),
         };
         f.render_widget(
-          Paragraph::new(Text::from(copy).fg(Color::Green)).wrap(Wrap { trim: false }),
+          Paragraph::new(Text::from(copy).fg(app_state.theme.ok)).wrap(Wrap { trim: false }),
           area,
         );
       },
       DataState::Cancelled => {
         f.render_widget(
-          Paragraph::new(Text::from("Query cancelled.").fg(Color::Yellow))
+          Paragraph::new(Text::from("Query cancelled.").fg(app_state.theme.warn))
             .wrap(Wrap { trim: false }),
           area,
         );

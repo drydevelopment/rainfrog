@@ -12,6 +12,7 @@ use crate::{
   config::Config,
   database::Rows,
   focus::Focus,
+  theme::Theme,
 };
 
 #[derive(Debug, Clone)]
@@ -90,22 +91,30 @@ impl Menu {
     }
   }
 
-  fn draw_loading_skeleton(&self, f: &mut Frame<'_>, area: Rect, focused: bool, focus_hint: &str) {
-    let border_style = if focused { Style::default().fg(Color::Green) } else { Style::new().dim() };
+  fn draw_loading_skeleton(
+    &self,
+    f: &mut Frame<'_>,
+    area: Rect,
+    focused: bool,
+    focus_hint: &str,
+    theme: &Theme,
+  ) {
+    let border_style = theme.focused_border(focused);
     let block = Block::default()
       .title(format!(" 󰦄  Loading…{focus_hint} (Schema) "))
       .borders(Borders::ALL)
       .border_style(border_style)
       .padding(Padding { left: 0, right: 1, top: 0, bottom: 0 });
+    let muted = Style::default().fg(theme.muted);
     let skeleton = Text::from(vec![
-      Line::styled("─ Tables", Style::default().fg(Color::DarkGray)),
-      Line::styled(" █████████████", Style::default().fg(Color::DarkGray).dim()),
-      Line::styled(" ██████████", Style::default().fg(Color::DarkGray).dim()),
-      Line::styled(" ███████████████", Style::default().fg(Color::DarkGray).dim()),
+      Line::styled("─ Tables", muted),
+      Line::styled(" █████████████", muted.dim()),
+      Line::styled(" ██████████", muted.dim()),
+      Line::styled(" ███████████████", muted.dim()),
       Line::from(""),
-      Line::styled("─ Views", Style::default().fg(Color::DarkGray)),
-      Line::styled(" ███████████", Style::default().fg(Color::DarkGray).dim()),
-      Line::styled(" ██████████████", Style::default().fg(Color::DarkGray).dim()),
+      Line::styled("─ Views", muted),
+      Line::styled(" ███████████", muted.dim()),
+      Line::styled(" ██████████████", muted.dim()),
     ]);
     f.render_widget(Paragraph::new(skeleton).block(block), area);
   }
@@ -535,13 +544,14 @@ impl Component for Menu {
 
   fn draw(&mut self, f: &mut Frame<'_>, area: Rect, app_state: &AppState) -> Result<()> {
     let focused = app_state.focus == Focus::Menu;
+    let theme = &app_state.theme;
     let focus_hint = self
       .config
       .keybindings
       .hint_for_action(app_state.focus, &Action::FocusMenu, "<alt+1>")
       .map_or_else(String::new, |hint| format!(" {}", format_footer_key_hint(&hint)));
     if self.loading {
-      self.draw_loading_skeleton(f, area, focused, &focus_hint);
+      self.draw_loading_skeleton(f, area, focused, &focus_hint, &app_state.theme);
       return Ok(());
     }
     let parent_block = Block::default();
@@ -568,7 +578,7 @@ impl Component for Menu {
           if !focused {
             Style::new().dim()
           } else if self.search_focused {
-            Style::default().fg(Color::Yellow)
+            Style::default().fg(theme.warn)
           } else {
             Style::default()
           },
@@ -586,7 +596,7 @@ impl Component for Menu {
             .title(format!(" 󰦄  {schema_label}{focus_hint} (Schema) "))
             .borders(Borders::ALL)
             .border_style(if focused && self.menu_focus == MenuFocus::Schema {
-              Style::default().fg(Color::Green)
+              Style::default().fg(theme.focus)
             } else if focused {
               Style::default()
             } else {
@@ -602,10 +612,9 @@ impl Component for Menu {
             .iter()
             .enumerate()
             .map(|(i, entry)| match entry {
-              MenuEntry::Header(title) => ListItem::new(Text::styled(
-                format!("─ {title}"),
-                Style::default().fg(Color::DarkGray),
-              )),
+              MenuEntry::Header(title) => {
+                ListItem::new(Text::styled(format!("─ {title}"), Style::default().fg(theme.muted)))
+              },
               MenuEntry::Item(item) => {
                 let is_copied = self.copied_item_name(k, item);
                 let item_label = match &item.kind {
@@ -686,7 +695,7 @@ impl Component for Menu {
           let list = List::default().items(entries_items).block(block).highlight_style(
             Style::default()
               .fg(if focused && !self.search_focused && self.menu_focus == MenuFocus::Tables {
-                Color::Green
+                theme.focus
               } else {
                 Color::Gray
               })
@@ -696,7 +705,7 @@ impl Component for Menu {
           let vertical_scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
             .symbols(scrollbar::VERTICAL)
             .style(if focused && !self.search_focused && self.menu_focus == MenuFocus::Tables {
-              Style::default().fg(Color::Green)
+              Style::default().fg(theme.focus)
             } else {
               Style::default()
             });
