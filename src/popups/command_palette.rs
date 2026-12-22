@@ -173,6 +173,8 @@ mod tests {
     assert!(text.contains("Quit"), "{text}");
     assert!(!text.contains("SubmitEditorQuery"), "{text}");
     assert!(!text.contains("ShowCommandPalette"), "{text}");
+    assert!(text.contains("Toggle Schema"), "{text}");
+    assert!(text.contains("F11"), "{text}");
   }
 
   #[test]

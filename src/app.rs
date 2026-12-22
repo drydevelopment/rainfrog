@@ -161,6 +161,7 @@ pub struct App {
   popup: Option<Box<dyn PopUp>>,
   completion: CompletionCoordinator,
   menu_width_percent: u16,
+  schema_hidden: bool,
   tabs_height_percent: u16,
   data_fullscreen_restore: Option<(u16, u16)>,
   format_generation: Option<u64>,
@@ -524,6 +525,7 @@ impl App {
       popup: None,
       completion,
       menu_width_percent: DEFAULT_MENU_WIDTH_PERCENT,
+      schema_hidden: false,
       tabs_height_percent: DEFAULT_TABS_HEIGHT_PERCENT,
       data_fullscreen_restore: None,
       format_generation: None,
@@ -730,6 +732,57 @@ impl App {
       self.data_fullscreen_restore = Some((self.menu_width_percent, self.tabs_height_percent));
       self.menu_width_percent = MIN_SECTION_PERCENT;
       self.tabs_height_percent = MIN_SECTION_PERCENT;
+    }
+  }
+
+  fn focus_menu(&mut self) {
+    self.schema_hidden = false;
+    self.set_focus(Focus::Menu);
+  }
+
+  fn toggle_schema(&mut self) {
+    if self.schema_hidden {
+      self.schema_hidden = false;
+      self.set_focus(Focus::Menu);
+    } else {
+      self.schema_hidden = true;
+      if self.state.focus == Focus::Menu {
+        self.last_focused_tab();
+      }
+    }
+  }
+
+  fn cycle_focus_forwards(&mut self) {
+    match self.state.focus {
+      Focus::Menu => self.set_focus(Focus::Editor),
+      Focus::Editor => self.set_focus(Focus::Data),
+      Focus::Data => self.set_focus(Focus::History),
+      Focus::History => self.set_focus(Focus::Favorites),
+      Focus::Favorites => {
+        if self.schema_hidden {
+          self.set_focus(Focus::Editor);
+        } else {
+          self.set_focus(Focus::Menu);
+        }
+      },
+      Focus::PopUp => {},
+    }
+  }
+
+  fn cycle_focus_backwards(&mut self) {
+    match self.state.focus {
+      Focus::History => self.set_focus(Focus::Data),
+      Focus::Data => self.set_focus(Focus::Editor),
+      Focus::Editor => {
+        if self.schema_hidden {
+          self.set_focus(Focus::Favorites);
+        } else {
+          self.set_focus(Focus::Menu);
+        }
+      },
+      Focus::Menu => self.set_focus(Focus::Favorites),
+      Focus::Favorites => self.set_focus(Focus::History),
+      Focus::PopUp => {},
     }
   }
 
@@ -1017,27 +1070,13 @@ impl App {
             })?;
             self.last_frame_mouse_event = None;
           },
-          Action::FocusMenu => self.set_focus(Focus::Menu),
+          Action::FocusMenu => self.focus_menu(),
           Action::FocusEditor => self.set_focus(Focus::Editor),
           Action::FocusData => self.set_focus(Focus::Data),
           Action::FocusHistory => self.set_focus(Focus::History),
           Action::FocusFavorites => self.set_focus(Focus::Favorites),
-          Action::CycleFocusForwards => match self.state.focus {
-            Focus::Menu => self.set_focus(Focus::Editor),
-            Focus::Editor => self.set_focus(Focus::Data),
-            Focus::Data => self.set_focus(Focus::History),
-            Focus::History => self.set_focus(Focus::Favorites),
-            Focus::Favorites => self.set_focus(Focus::Menu),
-            Focus::PopUp => {},
-          },
-          Action::CycleFocusBackwards => match self.state.focus {
-            Focus::History => self.set_focus(Focus::Data),
-            Focus::Data => self.set_focus(Focus::Editor),
-            Focus::Editor => self.set_focus(Focus::Menu),
-            Focus::Menu => self.set_focus(Focus::Favorites),
-            Focus::Favorites => self.set_focus(Focus::History),
-            Focus::PopUp => {},
-          },
+          Action::CycleFocusForwards => self.cycle_focus_forwards(),
+          Action::CycleFocusBackwards => self.cycle_focus_backwards(),
           Action::IncreaseSectionSize => {
             self.resize_focused_section(SECTION_RESIZE_STEP);
           },
@@ -1047,6 +1086,7 @@ impl App {
           Action::ToggleDataFullscreen => {
             self.toggle_data_fullscreen();
           },
+          Action::ToggleSchema => self.toggle_schema(),
           Action::LoadMenu => {
             self.components.menu.set_table_list(None);
             self.completion.start_menu_load(database.as_ref())?;
@@ -1361,20 +1401,26 @@ impl App {
       .direction(Direction::Vertical)
       .constraints([Constraint::Fill(1), Constraint::Length(1)])
       .split(f.area());
-    let root_layout = Layout::default()
-      .direction(Direction::Horizontal)
-      .constraints([
-        Constraint::Percentage(self.menu_width_percent),
-        Constraint::Percentage(100 - self.menu_width_percent),
-      ])
-      .split(hints_layout[0]);
+    let content = hints_layout[0];
+    let (menu_area, right_area) = if self.schema_hidden {
+      (Rect::new(content.x, content.y, 0, content.height), content)
+    } else {
+      let root_layout = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+          Constraint::Percentage(self.menu_width_percent),
+          Constraint::Percentage(100 - self.menu_width_percent),
+        ])
+        .split(content);
+      (root_layout[0], root_layout[1])
+    };
     let right_layout = Layout::default()
       .direction(Direction::Vertical)
       .constraints([
         Constraint::Percentage(self.tabs_height_percent),
         Constraint::Percentage(100 - self.tabs_height_percent),
       ])
-      .split(root_layout[1]);
+      .split(right_area);
     let tabs_layout = Layout::default()
       .direction(Direction::Vertical)
       .constraints([Constraint::Length(1), Constraint::Fill(1)])
@@ -1386,11 +1432,11 @@ impl App {
       && !matches!(event.kind, MouseEventKind::Down(_))
     {
       let position = Position::new(event.column, event.row);
-      let menu_target = root_layout[0];
+      let menu_target = menu_area;
       let tabs_target = tabs_layout[0];
       let tab_content_target = tabs_layout[1];
       let data_target = right_layout[1];
-      if menu_target.contains(position) {
+      if !self.schema_hidden && menu_target.contains(position) {
         self.set_focus(Focus::Menu);
       } else if data_target.contains(position) {
         self.set_focus(Focus::Data);
@@ -1430,7 +1476,9 @@ impl App {
       Focus::Menu | Focus::Data | Focus::PopUp => (),
     };
 
-    self.components.menu.draw(f, root_layout[0], state).unwrap();
+    if !self.schema_hidden {
+      self.components.menu.draw(f, menu_area, state).unwrap();
+    }
     self.components.data.draw(f, right_layout[1], state).unwrap();
     self.render_hints(f, hints_layout[1]);
 
@@ -1541,6 +1589,7 @@ mod tests {
       popup: None,
       completion,
       menu_width_percent: DEFAULT_MENU_WIDTH_PERCENT,
+      schema_hidden: false,
       tabs_height_percent: DEFAULT_TABS_HEIGHT_PERCENT,
       data_fullscreen_restore: None,
       format_generation: None,
@@ -1735,6 +1784,101 @@ mod tests {
     }
   }
 
+  fn query_pane_start(
+    app: &mut App,
+    terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>,
+    tx: &mpsc::UnboundedSender<Action>,
+  ) -> u16 {
+    terminal.draw(|f| app.draw_layout(f, tx.clone()).unwrap()).unwrap();
+    let buf = terminal.backend().buffer();
+    (0u16..100)
+      .find(|&x| buf.cell(Position::new(x, 1)).unwrap().symbol() == "┌")
+      .expect("query pane top border not found")
+  }
+
+  fn layout_text(
+    app: &mut App,
+    terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>,
+    tx: &mpsc::UnboundedSender<Action>,
+  ) -> String {
+    terminal.draw(|f| app.draw_layout(f, tx.clone()).unwrap()).unwrap();
+    terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect()
+  }
+
+  #[test]
+  fn hiding_schema_gives_query_the_full_width() {
+    use ratatui::{Terminal, backend::TestBackend};
+
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut app = test_app(Focus::Editor);
+    let mut terminal = Terminal::new(TestBackend::new(100, 42)).unwrap();
+    assert_eq!(query_pane_start(&mut app, &mut terminal, &tx), DEFAULT_MENU_WIDTH_PERCENT);
+    let shown = layout_text(&mut app, &mut terminal, &tx);
+    assert!(shown.contains("Tables"), "{shown}");
+
+    app.toggle_schema();
+    assert_eq!(app.state.focus, Focus::Editor);
+    assert_eq!(query_pane_start(&mut app, &mut terminal, &tx), 0);
+    let hidden = layout_text(&mut app, &mut terminal, &tx);
+    assert!(!hidden.contains("Tables"), "hidden Schema must not draw Tables: {hidden}");
+    assert_eq!(app.menu_width_percent, DEFAULT_MENU_WIDTH_PERCENT);
+  }
+
+  #[test]
+  fn focus_menu_after_hide_restores_schema_column() {
+    use ratatui::{Terminal, backend::TestBackend};
+
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut app = test_app(Focus::Editor);
+    let mut terminal = Terminal::new(TestBackend::new(100, 42)).unwrap();
+    app.toggle_schema();
+    assert_eq!(query_pane_start(&mut app, &mut terminal, &tx), 0);
+
+    app.focus_menu();
+    assert_eq!(app.state.focus, Focus::Menu);
+    assert!(!app.schema_hidden);
+    assert_eq!(query_pane_start(&mut app, &mut terminal, &tx), DEFAULT_MENU_WIDTH_PERCENT);
+    let shown = layout_text(&mut app, &mut terminal, &tx);
+    assert!(shown.contains("Tables"), "{shown}");
+  }
+
+  #[test]
+  fn tab_from_favorites_skips_hidden_schema() {
+    let mut app = test_app(Focus::Favorites);
+    app.toggle_schema();
+    assert_eq!(app.state.focus, Focus::Favorites);
+    app.cycle_focus_forwards();
+    assert_eq!(app.state.focus, Focus::Editor);
+    app.cycle_focus_backwards();
+    assert_eq!(app.state.focus, Focus::Favorites);
+  }
+
+  #[test]
+  fn toggle_schema_from_menu_returns_to_last_query_tab() {
+    let mut app = test_app(Focus::History);
+    app.set_focus(Focus::History);
+    app.set_focus(Focus::Menu);
+    app.toggle_schema();
+    assert!(app.schema_hidden);
+    assert_eq!(app.state.focus, Focus::History);
+  }
+
+  #[test]
+  fn data_fullscreen_does_not_unhide_schema() {
+    use ratatui::{Terminal, backend::TestBackend};
+
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut app = test_app(Focus::Data);
+    let mut terminal = Terminal::new(TestBackend::new(100, 42)).unwrap();
+    app.toggle_schema();
+    app.toggle_data_fullscreen();
+    assert!(app.schema_hidden);
+    assert_eq!(query_pane_start(&mut app, &mut terminal, &tx), 0);
+    app.toggle_data_fullscreen();
+    assert!(app.schema_hidden);
+    assert_eq!(query_pane_start(&mut app, &mut terminal, &tx), 0);
+  }
+
   #[test]
   fn default_config_preserves_editor_footer_hints() {
     let config: Config = toml::from_str(default_config_contents()).unwrap();
@@ -1753,6 +1897,7 @@ mod tests {
     assert!(text.contains("Buffer"));
     assert!(text.contains("Help"));
     assert!(!text.contains("Commands"), "compact footer must not grow the palette");
+    assert!(!text.contains("F11"), "compact footer must not grow Toggle Schema");
     let abort = footer_help_text(&config, Focus::Editor, true, "", Some("NORMAL"));
     assert!(abort.contains("Abort"));
     assert!(!abort.contains("Abort") || abort.matches("Abort").count() == 1);
