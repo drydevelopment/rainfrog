@@ -534,6 +534,11 @@ split so the camera stays on the left. Visual-line (`V`) parks on column 0;
 values stay in memory for this session. Postgres `?` is jsonb, not a
 parameter.
 
+`F2` opens a Consoles list to switch, create, close, or rename in-memory
+scratch buffers. A nested strip appears when more than one is open; click
+to switch. History and Favorites are shared. Consoles die with the process
+(no session restore). New is refused at 10.
+
 keybindings may not behave exactly like vim. the full list of active
 Vim keybindings in rainfrog can be found at [vim.rs](./src/vim.rs).
 
@@ -541,6 +546,7 @@ Vim keybindings in rainfrog can be found at [vim.rs](./src/vim.rs).
 | ----------------- | -------------------------------------- |
 | `F5`, `Ctrl+Enter` | Run the statement under the caret      |
 | `F9`              | Run every statement in the buffer      |
+| `F2`              | Scratch consoles (switch, new, close, rename) |
 | `F10`             | Explain the current statement          |
 | `Shift+F10`       | Explain analyze the current statement  |
 | `?`, `F1`         | Help overlay for the focused pane      |

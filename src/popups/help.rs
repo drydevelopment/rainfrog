@@ -178,6 +178,16 @@ fn help_lines(focus: Focus, config: &Config) -> Vec<String> {
     );
     lines.push("  TAB / arrows move fields; j/k insert. ESC cancels.".to_owned());
     lines.push(String::new());
+    lines.push("Consoles".to_owned());
+    lines.push(
+      "  F2  list to switch, create, close, or rename. Click the strip when more than one is open."
+        .to_owned(),
+    );
+    lines.push(
+      "  History and Favorites are shared. Consoles die with the process (no session restore)."
+        .to_owned(),
+    );
+    lines.push(String::new());
     lines.push("Vim".to_owned());
     lines.push("  h j k l  motions; w/b/e words; V visual-line; yy/dd/p yank/cut/put".to_owned());
     lines.push("  j/k move by line; J joins; p pastes after, P before".to_owned());
@@ -217,6 +227,9 @@ mod tests {
     assert!(body.contains("Explain analyze"));
     assert!(body.contains("F10"));
     assert!(body.contains("SHIFT + F10"));
+    assert!(body.contains("Consoles"));
+    assert!(body.contains("F2"));
+    assert!(body.contains("no session restore"));
     assert!(!body.contains("SubmitEditorQuery"));
     assert!(!body.contains("ExplainEditorQuery"));
     assert!(!body.contains("ExplainAnalyzeEditorQuery"));
