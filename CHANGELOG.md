@@ -8,6 +8,10 @@ Fork versions are `{upstream}-dry.N` (for example `0.4.7-dry.1`): fork cut `N` o
 
 ## [Unreleased]
 
+### Added
+
+- Switch named `[db]` connections from Schema without restarting (Results and Output reset; Query stays).
+
 ## [0.4.7-dry.5] - 2026-12-20
 
 Fifth drydevelopment cut, based on upstream 0.4.7. In-repo Grok skills and agents for the Project 1 loop, plus CHANGELOG reminder comments and `theme:*` path labels. No TUI changes.

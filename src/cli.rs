@@ -8,7 +8,8 @@ use color_eyre::eyre::{self, Result};
 use serde::Deserialize;
 
 use crate::{
-  config::{Config, DatabaseConnection},
+  config::{Config, ConnectionString, DatabaseConnection},
+  keyring::Password,
   utils::version,
 };
 
@@ -149,6 +150,43 @@ pub fn extract_driver_from_url(url: &str) -> Result<Driver> {
   } else {
     Err(eyre::Report::msg("Invalid connection URL format"))
   }
+}
+
+/// Build a `Cli` for a named `[db]` profile. Structured connections need a
+/// password; raw `connection_string` rows ignore it.
+pub fn connection_cli(
+  config: &Config,
+  name: &str,
+  password: Option<Password>,
+) -> Result<(Driver, Cli)> {
+  let conn =
+    config.db.get(name).ok_or_else(|| eyre::Report::msg(format!("Unknown connection '{name}'")))?;
+  let url = match &conn.connection {
+    ConnectionString::Raw { connection_string } => connection_string.clone(),
+    ConnectionString::Structured { details } => {
+      let password = password
+        .ok_or_else(|| eyre::Report::msg(format!("Password not in keychain for '{name}'")))?;
+      details.connection_string(conn.driver, password)?
+    },
+  };
+  Ok((
+    conn.driver,
+    Cli {
+      command: None,
+      mouse_mode: None,
+      connection_url: Some(url),
+      user: None,
+      password: None,
+      reenter_password: false,
+      host: None,
+      port: None,
+      database: None,
+      driver: Some(conn.driver),
+      enable_cleartext_plugin: conn.enable_cleartext_plugin.unwrap_or(false),
+      ssl_required: false,
+      connection_name: Some(name.to_owned()),
+    },
+  ))
 }
 
 pub fn prompt_for_database_selection(
@@ -317,5 +355,71 @@ mod tests {
   fn oracle_driver_is_unavailable_without_feature() {
     assert!("oracle".parse::<Driver>().is_err());
     assert!(extract_driver_from_url("oracle://localhost/database").is_err());
+  }
+
+  fn named_config() -> Config {
+    use crate::config::StructuredConnection;
+    let mut config = Config::default();
+    config.db.insert(
+      "wastebits-local".to_owned(),
+      DatabaseConnection {
+        driver: Driver::Postgres,
+        connection: ConnectionString::Structured {
+          details: StructuredConnection {
+            host: "localhost".to_owned(),
+            port: 5433,
+            database: "wastebits".to_owned(),
+            username: "doug".to_owned(),
+          },
+        },
+        default: true,
+        enable_cleartext_plugin: None,
+      },
+    );
+    config.db.insert(
+      "raw-sqlite".to_owned(),
+      DatabaseConnection {
+        driver: Driver::Sqlite,
+        connection: ConnectionString::Raw {
+          connection_string: "sqlite:///tmp/app.sqlite".to_owned(),
+        },
+        default: false,
+        enable_cleartext_plugin: None,
+      },
+    );
+    config
+  }
+
+  #[test]
+  fn connection_cli_reconstructs_structured_url_from_password() {
+    let config = named_config();
+    let (driver, cli) =
+      connection_cli(&config, "wastebits-local", Some(Password::new("s3cret"))).unwrap();
+    assert_eq!(driver, Driver::Postgres);
+    assert_eq!(cli.connection_name.as_deref(), Some("wastebits-local"));
+    assert_eq!(
+      cli.connection_url.as_deref(),
+      Some("postgresql://doug:s3cret@localhost:5433/wastebits")
+    );
+  }
+
+  #[test]
+  fn connection_cli_raw_string_does_not_need_a_password() {
+    let config = named_config();
+    let (driver, cli) = connection_cli(&config, "raw-sqlite", None).unwrap();
+    assert_eq!(driver, Driver::Sqlite);
+    assert_eq!(cli.connection_url.as_deref(), Some("sqlite:///tmp/app.sqlite"));
+  }
+
+  #[test]
+  fn connection_cli_errors_on_unknown_name() {
+    let err = connection_cli(&named_config(), "missing", None).unwrap_err();
+    assert!(err.to_string().contains("Unknown connection 'missing'"));
+  }
+
+  #[test]
+  fn connection_cli_errors_when_structured_password_is_missing() {
+    let err = connection_cli(&named_config(), "wastebits-local", None).unwrap_err();
+    assert!(err.to_string().contains("Password not in keychain"));
   }
 }

@@ -1,7 +1,7 @@
 use color_eyre::eyre::Result;
 use crossterm::event::{KeyCode, KeyEvent, MouseEventKind};
 use indexmap::IndexMap;
-use ratatui::{prelude::*, widgets::*};
+use ratatui::{layout::Position, prelude::*, widgets::*};
 use symbols::scrollbar;
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -43,10 +43,12 @@ enum MenuEntry {
 enum CopiedMenuTarget {
   Schema(String),
   Item { schema: String, name: String, kind: MenuItemKind },
+  Connection(String),
 }
 
 #[derive(Debug, Clone, Default, Eq, PartialEq)]
 pub enum MenuFocus {
+  Connections,
   #[default]
   Schema,
   Tables,
@@ -56,9 +58,9 @@ pub trait SettableTableList<'a> {
   fn set_table_list(&mut self, data: Option<Result<Rows>>);
 }
 
-pub trait MenuComponent<'a>: Component + SettableTableList<'a> {}
-
-impl<'a, T> MenuComponent<'a> for T where T: Component + SettableTableList<'a> {}
+pub trait MenuComponent<'a>: Component + SettableTableList<'a> {
+  fn focus_connections(&mut self, current: Option<&str>);
+}
 
 #[derive(Debug, Clone)]
 pub struct Menu {
@@ -72,6 +74,8 @@ pub struct Menu {
   search_focused: bool,
   copied_target: Option<CopiedMenuTarget>,
   loading: bool,
+  connection_index: usize,
+  connections_area: Option<Rect>,
 }
 
 impl Menu {
@@ -87,6 +91,8 @@ impl Menu {
       search_focused: false,
       copied_target: None,
       loading: true,
+      connection_index: 0,
+      connections_area: None,
     }
   }
 
@@ -110,20 +116,135 @@ impl Menu {
     f.render_widget(Paragraph::new(skeleton).block(block), area);
   }
 
+  fn connections_height(&self) -> u16 {
+    (self.connection_names().len() as u16).saturating_add(2).max(3)
+  }
+
+  fn draw_connections(
+    &mut self,
+    f: &mut Frame<'_>,
+    area: Rect,
+    focused: bool,
+    app_state: &AppState,
+  ) {
+    self.clamp_connection_index();
+    let names = self.connection_names();
+    let connections_focused = focused && self.menu_focus == MenuFocus::Connections;
+    let border_style = if connections_focused {
+      Style::default().fg(Color::Green)
+    } else if focused {
+      Style::default()
+    } else {
+      Style::new().dim()
+    };
+    let block =
+      Block::default().title(" Connections ").borders(Borders::ALL).border_style(border_style);
+    let items: Vec<ListItem> = names
+      .iter()
+      .map(|name| {
+        let is_current = app_state.connection_name.as_deref() == Some(name.as_str());
+        let mark = if self.copied_connection_name(name) {
+          " "
+        } else if is_current {
+          "● "
+        } else {
+          "  "
+        };
+        let style = if is_current {
+          Style::default().fg(Color::Green).add_modifier(Modifier::REVERSED)
+        } else if connections_focused {
+          Style::default()
+        } else {
+          Style::new().dim()
+        };
+        ListItem::new(format!("{mark}{name}")).style(style)
+      })
+      .collect();
+    let mut state = ListState::default().with_selected(Some(self.connection_index));
+    let list = List::new(items).block(block).highlight_style(
+      Style::default()
+        .fg(if connections_focused { Color::Green } else { Color::Gray })
+        .add_modifier(if focused { Modifier::BOLD } else { Modifier::REVERSED }),
+    );
+    f.render_stateful_widget(list, area, &mut state);
+    self.connections_area = Some(area);
+  }
+
+  fn has_connections(&self) -> bool {
+    !self.config.db.is_empty()
+  }
+
+  fn has_multiple_schemas(&self) -> bool {
+    self.table_map.keys().len() > 1
+  }
+
+  fn connection_names(&self) -> Vec<String> {
+    let mut names: Vec<String> = self.config.db.keys().cloned().collect();
+    names.sort();
+    names
+  }
+
+  fn selected_connection_name(&self) -> Option<String> {
+    self.connection_names().get(self.connection_index).cloned()
+  }
+
   pub fn change_focus(&mut self, new_focus: MenuFocus) {
-    if self.menu_focus != new_focus && self.table_map.keys().len() > 1 {
-      match new_focus {
-        MenuFocus::Schema => {
-          self.list_state = ListState::default();
-        },
-        MenuFocus::Tables => {
-          let entries = self.filtered_entries();
-          self.list_state =
-            ListState::default().with_selected(Self::first_selectable_index(&entries));
-        },
-      }
-      self.menu_focus = new_focus;
+    if self.menu_focus == new_focus {
+      return;
     }
+    let allowed = match new_focus {
+      MenuFocus::Connections => self.has_connections(),
+      MenuFocus::Schema => self.has_multiple_schemas(),
+      MenuFocus::Tables => true,
+    };
+    if !allowed {
+      return;
+    }
+    match new_focus {
+      MenuFocus::Connections => {},
+      MenuFocus::Schema => {
+        self.list_state = ListState::default();
+      },
+      MenuFocus::Tables => {
+        let entries = self.filtered_entries();
+        self.list_state =
+          ListState::default().with_selected(Self::first_selectable_index(&entries));
+      },
+    }
+    self.menu_focus = new_focus;
+  }
+
+  fn focus_left(&mut self) {
+    match self.menu_focus {
+      MenuFocus::Tables => {
+        if self.has_multiple_schemas() {
+          self.change_focus(MenuFocus::Schema);
+        } else {
+          self.change_focus(MenuFocus::Connections);
+        }
+      },
+      MenuFocus::Schema => self.change_focus(MenuFocus::Connections),
+      MenuFocus::Connections => {},
+    }
+  }
+
+  fn focus_right(&mut self) {
+    match self.menu_focus {
+      MenuFocus::Connections => {
+        if self.has_multiple_schemas() {
+          self.change_focus(MenuFocus::Schema);
+        } else {
+          self.change_focus(MenuFocus::Tables);
+        }
+      },
+      MenuFocus::Schema => self.change_focus(MenuFocus::Tables),
+      MenuFocus::Tables => {},
+    }
+  }
+
+  fn clamp_connection_index(&mut self) {
+    let last = self.connection_names().len().saturating_sub(1);
+    self.connection_index = self.connection_index.min(last);
   }
 
   pub fn scroll_down(&mut self) {
@@ -147,6 +268,10 @@ impl Menu {
           .saturating_add(1)
           .clamp(0, self.table_map.keys().len().saturating_sub(1))
       },
+      MenuFocus::Connections => {
+        let last = self.connection_names().len().saturating_sub(1);
+        self.connection_index = self.connection_index.saturating_add(1).min(last);
+      },
     }
   }
 
@@ -166,6 +291,9 @@ impl Menu {
         self.list_state = ListState::default().with_selected(prev);
       },
       MenuFocus::Schema => self.schema_index = self.schema_index.saturating_sub(1),
+      MenuFocus::Connections => {
+        self.connection_index = self.connection_index.saturating_sub(1);
+      },
     }
   }
 
@@ -179,6 +307,9 @@ impl Menu {
       MenuFocus::Schema => {
         self.schema_index = self.table_map.keys().len().saturating_sub(1);
       },
+      MenuFocus::Connections => {
+        self.connection_index = self.connection_names().len().saturating_sub(1);
+      },
     }
   }
 
@@ -190,6 +321,7 @@ impl Menu {
         self.list_state = ListState::default().with_selected(first);
       },
       MenuFocus::Schema => self.schema_index = 0,
+      MenuFocus::Connections => self.connection_index = 0,
     }
   }
 
@@ -312,12 +444,42 @@ impl Menu {
           });
         }
       },
+      MenuFocus::Connections => {
+        if let Some(name) = self.selected_connection_name() {
+          self.command_tx.as_ref().unwrap().send(Action::CopyData(name.clone()))?;
+          self.copied_target = Some(CopiedMenuTarget::Connection(name));
+        }
+      },
     }
     Ok(())
   }
 
+  fn emit_switch_if_other(&self, name: &str, app_state: &AppState) -> Result<()> {
+    if app_state.connection_name.as_deref() == Some(name) {
+      return Ok(());
+    }
+    if let Some(tx) = self.command_tx.as_ref() {
+      tx.send(Action::SwitchConnection(name.to_owned()))?;
+    }
+    Ok(())
+  }
+
+  fn select_connection_at(&mut self, index: usize, app_state: &AppState) -> Result<()> {
+    let names = self.connection_names();
+    let Some(name) = names.get(index) else {
+      return Ok(());
+    };
+    self.connection_index = index;
+    self.menu_focus = MenuFocus::Connections;
+    self.emit_switch_if_other(name, app_state)
+  }
+
   fn copied_schema_name(&self, schema: &str) -> bool {
     matches!(self.copied_target.as_ref(), Some(CopiedMenuTarget::Schema(copied_schema)) if copied_schema == schema)
+  }
+
+  fn copied_connection_name(&self, name: &str) -> bool {
+    matches!(self.copied_target.as_ref(), Some(CopiedMenuTarget::Connection(copied)) if copied == name)
   }
 
   fn copied_item_name(&self, schema: &str, item: &MenuItem) -> bool {
@@ -355,7 +517,9 @@ impl SettableTableList<'_> for Menu {
           }
         });
         self.table_map = table_map;
-        if self.table_map.keys().len() == 1 {
+        if self.menu_focus == MenuFocus::Connections && self.has_connections() {
+          self.clamp_connection_index();
+        } else if self.table_map.keys().len() == 1 {
           self.menu_focus = MenuFocus::Tables;
           let entries = self.filtered_entries();
           self.list_state =
@@ -380,6 +544,20 @@ impl Default for Menu {
   }
 }
 
+impl MenuComponent<'_> for Menu {
+  fn focus_connections(&mut self, current: Option<&str>) {
+    if !self.has_connections() {
+      return;
+    }
+    self.menu_focus = MenuFocus::Connections;
+    if let Some(name) = current
+      && let Some(index) = self.connection_names().iter().position(|n| n == name)
+    {
+      self.connection_index = index;
+    }
+  }
+}
+
 impl Component for Menu {
   fn captures_key(&self, key: KeyEvent) -> bool {
     !self.loading && self.search_focused && is_printable_key(key)
@@ -400,6 +578,15 @@ impl Component for Menu {
     mouse: crossterm::event::MouseEvent,
     app_state: &AppState,
   ) -> Result<Option<Action>> {
+    if matches!(mouse.kind, MouseEventKind::Up(_))
+      && let Some(area) = self.connections_area
+      && area.contains(Position::new(mouse.column, mouse.row))
+    {
+      self.clear_copied_target();
+      let inner_y = mouse.row.saturating_sub(area.y.saturating_add(1));
+      self.select_connection_at(inner_y as usize, app_state)?;
+      return Ok(None);
+    }
     if app_state.focus != Focus::Menu || self.loading {
       return Ok(None);
     }
@@ -424,8 +611,8 @@ impl Component for Menu {
     }
     self.clear_copied_target();
     match key.code {
-      KeyCode::Right => self.change_focus(MenuFocus::Tables),
-      KeyCode::Left => self.change_focus(MenuFocus::Schema),
+      KeyCode::Right => self.focus_right(),
+      KeyCode::Left => self.focus_left(),
       KeyCode::Down => self.scroll_down(),
       KeyCode::Up => self.scroll_up(),
       KeyCode::Char(c) => {
@@ -439,13 +626,15 @@ impl Component for Menu {
         } else {
           match key.code {
             KeyCode::Char('/') => {
-              self.search_focused = true;
-              if self.search.is_none() {
-                self.search = Some("".to_owned())
+              if self.menu_focus != MenuFocus::Connections {
+                self.search_focused = true;
+                if self.search.is_none() {
+                  self.search = Some("".to_owned())
+                }
               }
             },
-            KeyCode::Char('l') => self.change_focus(MenuFocus::Tables),
-            KeyCode::Char('h') => self.change_focus(MenuFocus::Schema),
+            KeyCode::Char('l') => self.focus_right(),
+            KeyCode::Char('h') => self.focus_left(),
             KeyCode::Char('j') => self.scroll_down(),
             KeyCode::Char('k') => self.scroll_up(),
             KeyCode::Char('g') => self.scroll_top(),
@@ -484,8 +673,12 @@ impl Component for Menu {
       KeyCode::Enter => {
         if self.search.is_some() && self.search_focused {
           self.search_focused = false;
+        } else if self.menu_focus == MenuFocus::Connections {
+          if let Some(name) = self.selected_connection_name() {
+            self.emit_switch_if_other(&name, app_state)?;
+          }
         } else if self.menu_focus == MenuFocus::Schema {
-          self.change_focus(MenuFocus::Tables);
+          self.focus_right();
         } else if let Some(item) = self.selected_item()
           && let Some((schema, _)) = self.table_map.get_index(self.schema_index)
         {
@@ -513,7 +706,7 @@ impl Component for Menu {
             }
           }
         } else if self.menu_focus == MenuFocus::Tables {
-          self.change_focus(MenuFocus::Schema);
+          self.focus_left();
         }
       },
       _ => {},
@@ -540,27 +733,40 @@ impl Component for Menu {
       .keybindings
       .hint_for_action(app_state.focus, &Action::FocusMenu, "<alt+1>")
       .map_or_else(String::new, |hint| format!(" {}", format_footer_key_hint(&hint)));
+    self.connections_area = None;
+    let show_connections = self.has_connections();
     if self.loading {
-      self.draw_loading_skeleton(f, area, focused, &focus_hint);
+      if show_connections {
+        let conn_h = self.connections_height().min(area.height.saturating_sub(3).max(3));
+        let layout = Layout::default()
+          .constraints([Constraint::Length(conn_h), Constraint::Fill(1)])
+          .direction(Direction::Vertical)
+          .split(area);
+        self.draw_connections(f, layout[0], focused, app_state);
+        self.draw_loading_skeleton(f, layout[1], focused, &focus_hint);
+      } else {
+        self.draw_loading_skeleton(f, area, focused, &focus_hint);
+      }
       return Ok(());
     }
     let parent_block = Block::default();
     let schema_keys: Vec<String> = self.table_map.keys().cloned().collect();
-    let mut constraints: Vec<Constraint> = schema_keys
-      .iter()
-      .enumerate()
-      .map(|(i, _)| match i {
-        x if x == self.schema_index => Constraint::Min(5),
-        _ => Constraint::Length(1),
-      })
-      .collect();
-    if let Some(search) = self.search.as_ref() {
-      constraints.insert(0, Constraint::Length(1));
+    let mut constraints: Vec<Constraint> = Vec::new();
+    if self.search.is_some() {
+      constraints.push(Constraint::Length(1));
     }
+    if show_connections {
+      constraints.push(Constraint::Length(self.connections_height()));
+    }
+    constraints.extend(schema_keys.iter().enumerate().map(|(i, _)| match i {
+      x if x == self.schema_index => Constraint::Min(5),
+      _ => Constraint::Length(1),
+    }));
     let layout = Layout::default()
       .constraints(constraints)
       .direction(Direction::Vertical)
       .split(parent_block.inner(area));
+    let mut offset = 0_usize;
     if let Some(search) = self.search.as_ref() {
       f.render_widget(
         Text::styled(
@@ -573,11 +779,16 @@ impl Component for Menu {
             Style::default()
           },
         ),
-        layout[0],
-      )
+        layout[offset],
+      );
+      offset += 1;
+    }
+    if show_connections {
+      self.draw_connections(f, layout[offset], focused, app_state);
+      offset += 1;
     }
     schema_keys.iter().enumerate().for_each(|(i, k)| {
-      let layout_index = if self.search.is_some() { i + 1 } else { i };
+      let layout_index = offset + i;
       let schema_label =
         if self.copied_schema_name(k) { format!("  {k}") } else { k.to_owned() };
       match i {
@@ -929,5 +1140,140 @@ mod tests {
       .unwrap();
 
     assert_eq!(menu.search.as_deref(), Some("user"));
+  }
+
+  fn dummy_db_config(names: &[&str]) -> Config {
+    use crate::config::{ConnectionString, DatabaseConnection};
+    let mut config = Config::default();
+    for name in names {
+      config.db.insert(
+        (*name).to_owned(),
+        DatabaseConnection {
+          driver: crate::cli::Driver::Postgres,
+          connection: ConnectionString::Raw {
+            connection_string: "postgres://localhost/db".to_owned(),
+          },
+          default: false,
+          enable_cleartext_plugin: None,
+        },
+      );
+    }
+    config
+  }
+
+  fn menu_with_schemas_and_dbs(schemas: &[&str], dbs: &[&str]) -> Menu {
+    let mut menu = Menu::new();
+    menu.register_config_handler(dummy_db_config(dbs)).unwrap();
+    let rows: Vec<Vec<String>> = schemas
+      .iter()
+      .map(|schema| vec![(*schema).to_owned(), "users".to_owned(), "table".to_owned()])
+      .collect();
+    menu.set_table_list(Some(Ok(Rows { headers: Vec::new(), rows, rows_affected: None })));
+    menu
+  }
+
+  fn menu_state(connection_name: Option<&str>) -> AppState {
+    let mut state = app_state_with_focus(Focus::Menu);
+    state.connection_name = connection_name.map(str::to_owned);
+    state
+  }
+
+  fn press(menu: &mut Menu, code: KeyCode, state: &AppState) {
+    menu
+      .handle_key_events(KeyEvent::new(code, crossterm::event::KeyModifiers::NONE), state)
+      .unwrap();
+  }
+
+  fn render_menu(menu: &mut Menu, state: &AppState) -> String {
+    let backend = ratatui::backend::TestBackend::new(40, 16);
+    let mut terminal = ratatui::Terminal::new(backend).unwrap();
+    terminal.draw(|frame| menu.draw(frame, frame.area(), state).unwrap()).unwrap();
+    terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect()
+  }
+
+  #[test]
+  fn connections_band_hidden_when_db_is_empty() {
+    let mut menu = menu_with_schemas_and_dbs(&["public"], &[]);
+    let rendered = render_menu(&mut menu, &menu_state(None));
+    assert!(!rendered.contains("Connections"));
+  }
+
+  #[test]
+  fn connections_band_lists_sorted_names() {
+    let mut menu = menu_with_schemas_and_dbs(&["public"], &["zeta", "alpha"]);
+    let rendered = render_menu(&mut menu, &menu_state(None));
+    assert!(rendered.contains("Connections"));
+    let alpha = rendered.find("alpha").expect("alpha");
+    let zeta = rendered.find("zeta").expect("zeta");
+    assert!(alpha < zeta, "names should be sorted");
+  }
+
+  #[test]
+  fn current_connection_is_marked() {
+    let mut menu = menu_with_schemas_and_dbs(&["public"], &["alpha", "zeta"]);
+    let rendered = render_menu(&mut menu, &menu_state(Some("zeta")));
+    assert!(rendered.contains("● zeta"));
+  }
+
+  #[test]
+  fn enter_on_other_connection_emits_switch() {
+    let mut menu = menu_with_schemas_and_dbs(&["public", "other"], &["alpha", "zeta"]);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    menu.register_action_handler(tx).unwrap();
+    menu.focus_connections(Some("alpha"));
+    press(&mut menu, KeyCode::Down, &menu_state(Some("alpha")));
+    press(&mut menu, KeyCode::Enter, &menu_state(Some("alpha")));
+    assert_eq!(rx.try_recv().unwrap(), Action::SwitchConnection("zeta".to_owned()));
+  }
+
+  #[test]
+  fn enter_on_current_connection_is_noop() {
+    let mut menu = menu_with_schemas_and_dbs(&["public", "other"], &["alpha", "zeta"]);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    menu.register_action_handler(tx).unwrap();
+    menu.focus_connections(Some("alpha"));
+    press(&mut menu, KeyCode::Enter, &menu_state(Some("alpha")));
+    assert!(rx.try_recv().is_err());
+  }
+
+  #[test]
+  fn h_from_schema_reaches_connections() {
+    let mut menu = menu_with_schemas_and_dbs(&["public", "other"], &["alpha"]);
+    assert_eq!(menu.menu_focus, MenuFocus::Schema);
+    press(&mut menu, KeyCode::Char('h'), &menu_state(None));
+    assert_eq!(menu.menu_focus, MenuFocus::Connections);
+  }
+
+  #[test]
+  fn h_from_tables_with_one_schema_reaches_connections() {
+    let mut menu = menu_with_schemas_and_dbs(&["public"], &["alpha"]);
+    assert_eq!(menu.menu_focus, MenuFocus::Tables);
+    press(&mut menu, KeyCode::Char('h'), &menu_state(None));
+    assert_eq!(menu.menu_focus, MenuFocus::Connections);
+  }
+
+  #[test]
+  fn l_from_connections_with_one_schema_reaches_tables() {
+    let mut menu = menu_with_schemas_and_dbs(&["public"], &["alpha"]);
+    menu.focus_connections(None);
+    press(&mut menu, KeyCode::Char('l'), &menu_state(None));
+    assert_eq!(menu.menu_focus, MenuFocus::Tables);
+  }
+
+  #[test]
+  fn slash_is_ignored_from_connections() {
+    let mut menu = menu_with_schemas_and_dbs(&["public"], &["alpha"]);
+    menu.focus_connections(None);
+    press(&mut menu, KeyCode::Char('/'), &menu_state(None));
+    assert!(menu.search.is_none());
+    assert!(!menu.search_focused);
+  }
+
+  #[test]
+  fn zero_db_keeps_two_level_h_l() {
+    let mut menu = menu_with_schemas_and_dbs(&["public"], &[]);
+    assert_eq!(menu.menu_focus, MenuFocus::Tables);
+    press(&mut menu, KeyCode::Char('h'), &menu_state(None));
+    assert_eq!(menu.menu_focus, MenuFocus::Tables);
   }
 }

@@ -94,6 +94,7 @@ pub enum Action {
   DecreaseSectionSize,
   ToggleDataFullscreen,
   LoadMenu,
+  SwitchConnection(String),
   CopyData(String),
   RequestExportData(i64),
   ExportData(ExportFormat),
@@ -133,6 +134,7 @@ impl Action {
       Action::RequestExternalEditor => "External editor".to_owned(),
       Action::Quit => "Quit".to_owned(),
       Action::LoadMenu => "Reload Schema".to_owned(),
+      Action::SwitchConnection(_) => "Switch connection".to_owned(),
       Action::TriggerCompletion => "Complete".to_owned(),
       other => other.to_string(),
     }

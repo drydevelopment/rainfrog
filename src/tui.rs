@@ -182,6 +182,13 @@ impl Tui {
     self
   }
 
+  pub fn set_title(&mut self, title: impl Into<String>) -> Result<()> {
+    let title = title.into();
+    self.title = Some(title.clone());
+    crossterm::execute!(io(), SetTitle(title))?;
+    Ok(())
+  }
+
   pub fn start(&mut self) {
     let tick_delay = std::time::Duration::from_secs_f64(1.0 / self.tick_rate);
     let render_delay = std::time::Duration::from_secs_f64(1.0 / self.frame_rate);
