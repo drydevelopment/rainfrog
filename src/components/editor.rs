@@ -30,7 +30,7 @@ use crate::{
   formatter,
   sql_script::{self, ExecuteChoice},
   tui::Event,
-  vim::{Mode, Transition, Vim},
+  vim::{Mode, SearchSpan, Transition, Vim},
 };
 
 const AUTOPAIRS: [(char, char); 6] =
@@ -1102,6 +1102,52 @@ fn highlight_sql_syntax(buf: &mut Buffer, inner: Rect, lines: &[String], gutter_
   }
 }
 
+fn highlight_search_matches(
+  buf: &mut Buffer,
+  inner: Rect,
+  lines: &[String],
+  gutter_width: u16,
+  spans: &[SearchSpan],
+) {
+  if spans.is_empty() {
+    return;
+  }
+  let line_lens: Vec<usize> = lines.iter().map(|line| line.chars().count()).collect();
+  let mut painting_row: Option<usize> = None;
+  let mut char_index = 0usize;
+  for y in inner.y..inner.bottom() {
+    let gutter: String =
+      (inner.x..inner.x.saturating_add(gutter_width)).map(|x| buf[(x, y)].symbol()).collect();
+    if let Some(number) = gutter_line_number(&gutter) {
+      painting_row = Some(number.saturating_sub(1));
+      char_index = 0;
+    }
+    let Some(row) = painting_row else {
+      continue;
+    };
+    let line_len = line_lens.get(row).copied().unwrap_or(0);
+    for x in inner.x.saturating_add(gutter_width)..inner.right() {
+      let symbol = buf[(x, y)].symbol().to_owned();
+      if symbol.is_empty() || symbol == " " && char_index >= line_len {
+        continue;
+      }
+      let width = symbol.chars().count().max(1);
+      if buf[(x, y)].bg != Color::LightBlue
+        && let Some(span) = spans
+          .iter()
+          .find(|span| span.row == row && char_index >= span.start && char_index < span.end)
+      {
+        if span.current {
+          buf[(x, y)].set_style(Style::default().fg(Color::Green).add_modifier(Modifier::REVERSED));
+        } else {
+          buf[(x, y)].modifier.insert(Modifier::UNDERLINED);
+        }
+      }
+      char_index = char_index.saturating_add(width);
+    }
+  }
+}
+
 fn editor_is_empty(textarea: &TextArea<'_>) -> bool {
   textarea.lines().iter().all(|line| line.is_empty())
 }
@@ -1480,6 +1526,10 @@ impl Component for Editor<'_> {
       lines = console.textarea.lines().to_vec();
       screen_cursor = console.textarea.screen_cursor();
     }
+    let search_spans = {
+      let console = self.current();
+      console.vim_state.search_spans(&console.textarea)
+    };
 
     if visual_line {
       extend_visual_line_highlight(f.buffer_mut(), highlight_inner, selection_style);
@@ -1487,6 +1537,7 @@ impl Component for Editor<'_> {
       highlight_statement_rows(f.buffer_mut(), highlight_inner, first, last, gutter_width, focused);
     }
     highlight_sql_syntax(f.buffer_mut(), highlight_inner, &lines, gutter_width);
+    highlight_search_matches(f.buffer_mut(), highlight_inner, &lines, gutter_width, &search_spans);
     if empty {
       paint_empty_editor_hint(f.buffer_mut(), highlight_inner, gutter_width);
     }
@@ -1693,6 +1744,41 @@ mod tests {
     editor.transition_vim_state(char_input('/'), &app_state).unwrap();
     editor.transition_vim_state(char_input('s'), &app_state).unwrap();
     assert_eq!(editor.footer_status(&app_state).as_deref(), Some("/s"));
+  }
+
+  #[test]
+  fn wrap_safe_search_overlay_paints_matches_and_keeps_keyword_magenta() {
+    let app_state = app_state_with_focus(Focus::Editor);
+    let mut editor = Editor::new();
+    editor
+      .update(
+        Action::QueryToEditor(vec![
+          "select constraint_name, * from information_schema.table_constraints where table_schema = 'public' and table_name = 'users'".into(),
+        ]),
+        &app_state,
+      )
+      .unwrap();
+    assert_eq!(editor.current().textarea.wrap_mode(), WrapMode::WordOrGlyph);
+    for c in "/constraint".chars() {
+      editor.transition_vim_state(char_input(c), &app_state).unwrap();
+    }
+    editor.transition_vim_state(enter_input(), &app_state).unwrap();
+
+    let mut terminal = Terminal::new(TestBackend::new(40, 12)).unwrap();
+    terminal.draw(|frame| editor.draw(frame, frame.area(), &app_state).unwrap()).unwrap();
+
+    let buf = terminal.backend().buffer();
+    let keyword_cells = buf.content.iter().filter(|cell| cell.fg == Color::Magenta).count();
+    assert!(keyword_cells > 0, "wrapped SQL should still highlight keywords");
+    let current = buf
+      .content
+      .iter()
+      .filter(|cell| cell.fg == Color::Green && cell.modifier.contains(Modifier::REVERSED))
+      .count();
+    let others =
+      buf.content.iter().filter(|cell| cell.modifier.contains(Modifier::UNDERLINED)).count();
+    assert!(current > 0, "current match should be green reversed");
+    assert!(others > 0, "other matches should be underlined");
   }
 
   #[test]

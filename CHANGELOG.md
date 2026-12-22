@@ -21,6 +21,7 @@ Fork versions are `{upstream}-dry.N` (for example `0.4.7-dry.1`): fork cut `N` o
 - Switch named `[db]` connections from Schema without restarting (Results and Output reset; Query stays).
 - TUI password prompt when the keychain misses; F4 focuses Connections.
 - Incremental `/` `n` `N` search in the query editor (literal substring, smartcase).
+- Query-editor search highlights matches (current green reversed; others underlined) and `*` jumps to the next whole ident.
 
 ### Changed
 
