@@ -10,7 +10,17 @@ Fork versions are `{upstream}-dry.N` (for example `0.4.7-dry.1`): fork cut `N` o
 
 ### Added
 
+- F10 explains the current statement; Shift+F10 runs EXPLAIN ANALYZE (existing write confirms still apply) ([#13](https://github.com/drydevelopment/rainfrog/issues/13)).
+- `P` exports the current result grid as CSV or JSON (format chooser) ([#14](https://github.com/drydevelopment/rainfrog/issues/14)).
+- F5 / run-current prompts for `$n` / `?` / `:name` values in a Parameters overlay and runs the substituted SQL ([#15](https://github.com/drydevelopment/rainfrog/issues/15)).
+- F9 / run-buffer (and the execute chooser’s Entire Buffer) opens one Parameters dialog for the script, substitutes per statement, then runs the filled SQL ([#15](https://github.com/drydevelopment/rainfrog/issues/15)).
 - Scratch consoles in the Query editor: F2 opens a list to switch, create, or close buffers. A nested tab strip appears when more than one console is open.
+
+### Changed
+
+- Parameters overlay pre-fills last values for this session. F7 bypass still tokenizes and prompts before ConfirmBypass ([#15](https://github.com/drydevelopment/rainfrog/issues/15)).
+- Export headers can be turned off with `h` in the chooser; hang confirm only at 10,000+ rows ([#14](https://github.com/drydevelopment/rainfrog/issues/14)).
+- MySQL-style EXPLAIN stays a result grid; single-column plan text keeps indent ([#13](https://github.com/drydevelopment/rainfrog/issues/13)).
 
 ## [0.4.7-dry.5] - 2026-12-20
 

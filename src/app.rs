@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 #[cfg(feature = "arboard")]
 use arboard::Clipboard;
 use color_eyre::eyre::{Result, eyre};
@@ -16,7 +18,7 @@ use tokio::sync::mpsc::{self};
 use unicode_width::UnicodeWidthStr;
 
 use crate::{
-  action::{Action, ExportFormat, MenuItemKind, MenuPreview},
+  action::{Action, ExplainWrapMode, MenuItemKind, MenuPreview},
   cli::{Cli, Driver},
   completion::{CompletionCoordinator, CompletionDatabaseEvent},
   components::{
@@ -29,6 +31,7 @@ use crate::{
   },
   config::{Config, KeyBindings},
   database::{self, Database, DbTaskResult, ExecutionType, Rows},
+  explain::{ExplainWrap, wrap_explain},
   external_editor,
   focus::Focus,
   formatter,
@@ -36,7 +39,8 @@ use crate::{
     PopUp, PopUpPayload, confirm_bypass::ConfirmBypass, confirm_export::ConfirmExport,
     confirm_query::ConfirmQuery, confirm_script::ConfirmScript, confirm_tx::ConfirmTx,
     confirm_yank::ConfirmYank, consoles::ConsoleChooser, execute_chooser::ExecuteChooser,
-    exporting::Exporting, help::Help, name_favorite::NameFavorite,
+    export_chooser::ExportChooser, exporting::Exporting, help::Help, name_favorite::NameFavorite,
+    parameters::Parameters,
   },
   tui,
   ui::center,
@@ -168,6 +172,7 @@ pub struct App {
   last_submitted_sql: String,
   help_open: bool,
   script_added_result_tab: bool,
+  last_parameter_values: HashMap<String, String>,
 }
 
 pub(crate) fn format_footer_key_hint(hint: &str) -> String {
@@ -531,6 +536,7 @@ impl App {
       last_submitted_sql: String::new(),
       help_open: false,
       script_added_result_tab: false,
+      last_parameter_values: HashMap::new(),
     })
   }
 
@@ -622,6 +628,16 @@ impl App {
       Some(start) => chrono::Utc::now().signed_duration_since(start),
       None => chrono::Duration::zero(),
     }
+  }
+
+  fn log_explain_unsupported(&mut self, sql: &str, reason: &str) {
+    self.state.execution_log.push(ExecutionLogLine::Entry(ExecutionLogEntry {
+      timestamp: chrono::Local::now(),
+      sql_preview: crate::sql_script::preview_sql(sql, 80),
+      status: LogStatus::Error(reason.to_owned()),
+      rows: None,
+      duration: chrono::Duration::zero(),
+    }));
   }
 
   fn append_log_entry(&mut self, sql: &str, results: &color_eyre::eyre::Result<database::Rows>) {
@@ -875,8 +891,8 @@ impl App {
                   action_tx.send(Action::Query(vec![query], true, true))?;
                   self.set_focus(Focus::Editor);
                 },
-                Some(PopUpPayload::SubmitQuery { query, bypass, buffer }) => {
-                  if buffer {
+                Some(PopUpPayload::SubmitQuery { query, bypass, buffer, wrap }) => {
+                  if buffer && wrap.is_none() {
                     let dialect = database::get_dialect(self.state.driver);
                     let statements = match crate::sql_script::split_script(&query, dialect.as_ref())
                     {
@@ -885,9 +901,44 @@ impl App {
                       },
                       _ => vec![query],
                     };
+                    action_tx.send(crate::parameters::action_for_script(
+                      statements,
+                      bypass,
+                      self.state.driver,
+                    ))?;
+                    self.set_focus(Focus::Editor);
+                  } else {
+                    match wrap {
+                      None => {
+                        action_tx.send(crate::parameters::action_for_single_query(
+                          vec![query],
+                          bypass,
+                          self.state.driver,
+                        ))?;
+                      },
+                      Some(mode) => match wrap_explain(
+                        &query,
+                        self.state.driver,
+                        matches!(mode, ExplainWrapMode::Analyze),
+                      ) {
+                        ExplainWrap::Sql(sql) => {
+                          action_tx.send(Action::Query(vec![sql], false, bypass))?;
+                        },
+                        ExplainWrap::Unsupported(reason) => {
+                          self.log_explain_unsupported(&query, reason);
+                          action_tx.send(Action::ShowDataOutput)?;
+                        },
+                      },
+                    }
+                    self.set_focus(Focus::Editor);
+                  }
+                },
+                Some(PopUpPayload::SubmitParameters { statements, values, bypass, script }) => {
+                  self.last_parameter_values.extend(values);
+                  if script {
                     action_tx.send(Action::QueryScript { statements, confirmed: false, bypass })?;
                   } else {
-                    action_tx.send(Action::Query(vec![query], false, bypass))?;
+                    action_tx.send(Action::Query(statements, false, bypass))?;
                   }
                   self.set_focus(Focus::Editor);
                 },
@@ -895,9 +946,17 @@ impl App {
                   action_tx.send(Action::QueryScript { statements, confirmed: true, bypass })?;
                   self.set_focus(Focus::Editor);
                 },
-                Some(PopUpPayload::ConfirmExport(confirmed)) => {
+                Some(PopUpPayload::ChooseExport { format, row_count, headers }) => {
+                  if crate::export::export_needs_confirm(row_count) {
+                    self.set_popup(Box::new(ConfirmExport::new(row_count, format, headers)));
+                  } else {
+                    action_tx.send(Action::ExportData(format, headers))?;
+                    self.set_popup(Box::new(Exporting::new()));
+                  }
+                },
+                Some(PopUpPayload::ConfirmExport { confirmed, format, headers }) => {
                   if confirmed {
-                    action_tx.send(Action::ExportData(ExportFormat::CSV))?;
+                    action_tx.send(Action::ExportData(format, headers))?;
                     self.set_popup(Box::new(Exporting::new()));
                   } else {
                     self.set_focus(Focus::Data);
@@ -1103,8 +1162,21 @@ impl App {
               },
             }
           },
-          Action::ShowExecuteChooser { options, bypass } => {
-            self.set_popup(Box::new(ExecuteChooser::new(options.clone(), *bypass)));
+          Action::ShowExecuteChooser { options, bypass, wrap } => {
+            self.set_popup(Box::new(ExecuteChooser::new(options.clone(), *bypass, *wrap)));
+          },
+          Action::ExplainUnsupported { sql, reason } => {
+            self.log_explain_unsupported(sql, reason);
+            action_tx.send(Action::ShowDataOutput)?;
+          },
+          Action::ShowParameters { sql, bypass, script } => {
+            self.set_popup(Box::new(Parameters::new(
+              sql.clone(),
+              self.state.driver,
+              *bypass,
+              *script,
+              &self.last_parameter_values,
+            )));
           },
           Action::OpenConsoleChooser { names, selected } => {
             self.set_popup(Box::new(ConsoleChooser::new(names.clone(), *selected)));
@@ -1302,7 +1374,7 @@ impl App {
             self.last_focused_component();
           },
           Action::RequestExportData(row_count) => {
-            self.set_popup(Box::new(ConfirmExport::new(*row_count)));
+            self.set_popup(Box::new(ExportChooser::new(*row_count)));
           },
           Action::ExportDataFinished => {
             self.set_focus(Focus::Data);
@@ -1542,6 +1614,7 @@ mod tests {
       last_submitted_sql: String::new(),
       help_open: false,
       script_added_result_tab: false,
+      last_parameter_values: HashMap::new(),
     }
   }
 
@@ -1745,15 +1818,25 @@ mod tests {
     assert!(text.contains("F6"));
     assert!(!text.contains("ALT + E"));
     assert!(text.contains("Buffer"));
+    assert!(!text.contains("F10"));
     assert!(text.contains("Help"));
     let abort = footer_help_text(&config, Focus::Editor, true, "", Some("NORMAL"));
     assert!(abort.contains("Abort"));
     assert!(!abort.contains("Abort") || abort.matches("Abort").count() == 1);
     let results = footer_help_text(&config, Focus::Data, false, "", Some("Results"));
     assert!(results.contains("Output"));
+    assert!(results.contains("P Export"));
+    assert!(!results.contains("JSON"));
     let output = footer_help_text(&config, Focus::Data, false, "", Some("Output"));
     assert!(output.contains("Results"));
     assert!(output.contains("Clear"));
+  }
+
+  #[test]
+  fn export_skips_hang_confirm_under_ten_thousand_rows() {
+    assert!(!crate::export::export_needs_confirm(1));
+    assert!(!crate::export::export_needs_confirm(9_999));
+    assert!(crate::export::export_needs_confirm(10_000));
   }
 
   #[test]
