@@ -1001,6 +1001,215 @@ pub const fn identifier_quote(driver: Driver) -> char {
   }
 }
 
+/// Schema object under the caret (or a one-line visual selection). Quotes are stripped.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObjectRef {
+  pub schema: Option<String>,
+  pub name: String,
+  pub schema_quoted: bool,
+  pub name_quoted: bool,
+}
+
+impl ObjectRef {
+  pub fn display(&self) -> String {
+    match &self.schema {
+      Some(schema) => format!("{schema}.{}", self.name),
+      None => self.name.clone(),
+    }
+  }
+}
+
+struct IdentAtom {
+  value: String,
+  quoted: bool,
+}
+
+/// Word (or `schema.name`) under `cursor`. `None` inside comments or string literals.
+pub fn object_at_cursor(text: &str, cursor: CursorPosition, driver: Driver) -> Option<ObjectRef> {
+  let before = text_before_cursor(text, cursor.row, cursor.col);
+  let lexical = lexical_state(&before);
+  if lexical.in_line_comment || lexical.in_block_comment || lexical.in_single_quote {
+    return None;
+  }
+  let line = text.split('\n').nth(cursor.row).unwrap_or("");
+  let col = cursor.col.min(line.chars().count());
+  qualified_at(line, col, identifier_quote(driver))
+}
+
+/// Parse a trimmed identifier or `schema.name` (visual one-liner). Must consume the whole string.
+pub fn parse_object_ref(raw: &str, driver: Driver) -> Option<ObjectRef> {
+  let raw = raw.trim();
+  if raw.is_empty() {
+    return None;
+  }
+  let quote = identifier_quote(driver);
+  let chars: Vec<char> = raw.chars().collect();
+  let mut i = 0;
+  skip_ws(&chars, &mut i);
+  let first = parse_atom(&chars, &mut i, quote)?;
+  skip_ws(&chars, &mut i);
+  if i < chars.len() && chars[i] == '.' {
+    i += 1;
+    skip_ws(&chars, &mut i);
+    let second = parse_atom(&chars, &mut i, quote)?;
+    skip_ws(&chars, &mut i);
+    if i != chars.len() {
+      return None;
+    }
+    return Some(ObjectRef {
+      schema: Some(first.value),
+      name: second.value,
+      schema_quoted: first.quoted,
+      name_quoted: second.quoted,
+    });
+  }
+  if i != chars.len() {
+    return None;
+  }
+  Some(ObjectRef {
+    schema: None,
+    name: first.value,
+    schema_quoted: false,
+    name_quoted: first.quoted,
+  })
+}
+
+fn skip_ws(chars: &[char], i: &mut usize) {
+  while *i < chars.len() && chars[*i].is_whitespace() {
+    *i += 1;
+  }
+}
+
+fn parse_atom(chars: &[char], i: &mut usize, quote: char) -> Option<IdentAtom> {
+  if *i >= chars.len() {
+    return None;
+  }
+  if chars[*i] == quote {
+    *i += 1;
+    let mut value = String::new();
+    while *i < chars.len() {
+      if chars[*i] == quote {
+        if chars.get(*i + 1) == Some(&quote) {
+          value.push(quote);
+          *i += 2;
+        } else {
+          *i += 1;
+          return Some(IdentAtom { value, quoted: true });
+        }
+      } else {
+        value.push(chars[*i]);
+        *i += 1;
+      }
+    }
+    return None;
+  }
+  if !is_identifier_char(chars[*i]) {
+    return None;
+  }
+  let start = *i;
+  while *i < chars.len() && is_identifier_char(chars[*i]) {
+    *i += 1;
+  }
+  Some(IdentAtom { value: chars[start..*i].iter().collect(), quoted: false })
+}
+
+fn qualified_at(line: &str, col: usize, quote: char) -> Option<ObjectRef> {
+  let chars: Vec<char> = line.chars().collect();
+  if chars.is_empty() {
+    return None;
+  }
+  let idx = if col < chars.len()
+    && (chars[col] == quote || chars[col] == '.' || is_identifier_char(chars[col]))
+  {
+    col
+  } else if col > 0 {
+    col - 1
+  } else {
+    return None;
+  };
+
+  if chars.get(idx) == Some(&'.') {
+    let mut after = idx + 1;
+    if let Some(name) = parse_atom(&chars, &mut after, quote) {
+      let schema = atom_ending_at(&chars, idx, quote);
+      return Some(from_schema_name(schema, name));
+    }
+  }
+
+  let (start, end, atom) = atom_containing(&chars, idx, quote)?;
+  if end < chars.len() && chars[end] == '.' {
+    let mut after = end + 1;
+    if let Some(name) = parse_atom(&chars, &mut after, quote) {
+      return Some(ObjectRef {
+        schema: Some(atom.value),
+        name: name.value,
+        schema_quoted: atom.quoted,
+        name_quoted: name.quoted,
+      });
+    }
+  }
+  if start > 0 && chars[start - 1] == '.' {
+    let schema = atom_ending_at(&chars, start - 1, quote);
+    return Some(from_schema_name(schema, atom));
+  }
+  Some(ObjectRef { schema: None, name: atom.value, schema_quoted: false, name_quoted: atom.quoted })
+}
+
+fn from_schema_name(schema: Option<IdentAtom>, name: IdentAtom) -> ObjectRef {
+  ObjectRef {
+    schema: schema.as_ref().map(|atom| atom.value.clone()),
+    name: name.value,
+    schema_quoted: schema.is_some_and(|atom| atom.quoted),
+    name_quoted: name.quoted,
+  }
+}
+
+fn atom_ending_at(chars: &[char], dot_index: usize, quote: char) -> Option<IdentAtom> {
+  let mut i = 0;
+  let mut last = None;
+  while i < dot_index {
+    if chars[i] == '.' {
+      i += 1;
+      continue;
+    }
+    if !is_identifier_char(chars[i]) && chars[i] != quote {
+      i += 1;
+      continue;
+    }
+    let start = i;
+    if let Some(atom) = parse_atom(chars, &mut i, quote)
+      && i == dot_index
+      && start < dot_index
+    {
+      last = Some(atom);
+    }
+  }
+  last
+}
+
+fn atom_containing(chars: &[char], idx: usize, quote: char) -> Option<(usize, usize, IdentAtom)> {
+  let mut i = 0;
+  while i < chars.len() {
+    if chars[i] == '.' {
+      i += 1;
+      continue;
+    }
+    if !is_identifier_char(chars[i]) && chars[i] != quote {
+      i += 1;
+      continue;
+    }
+    let start = i;
+    let atom = parse_atom(chars, &mut i, quote)?;
+    if start <= idx && idx < i {
+      return Some((start, i, atom));
+    }
+    if idx == i && start < i {
+      return Some((start, i, atom));
+    }
+  }
+  None
+}
+
 fn database_object_candidate(object: &CatalogObject, driver: Driver) -> CompletionCandidate {
   let candidate = match object.kind {
     CompletionKind::Table | CompletionKind::View => {
@@ -2548,5 +2757,62 @@ mod tests {
       }
     }
     panic!("completion response was not delivered");
+  }
+
+  fn at(text: &str, col: usize) -> Option<ObjectRef> {
+    object_at_cursor(text, CursorPosition { row: 0, col }, Driver::Postgres)
+  }
+
+  #[test]
+  fn object_at_cursor_table() {
+    let users =
+      ObjectRef { schema: None, name: "users".into(), schema_quoted: false, name_quoted: false };
+    let qualified = ObjectRef {
+      schema: Some("public".into()),
+      name: "users".into(),
+      schema_quoted: false,
+      name_quoted: false,
+    };
+    let quoted =
+      ObjectRef { schema: None, name: "Users".into(), schema_quoted: false, name_quoted: true };
+
+    assert_eq!(at("select users from t", 9), Some(users.clone()));
+    assert_eq!(at("select users from t", 12), Some(users.clone()));
+    assert_eq!(at("select public.users from t", 9), Some(qualified.clone()));
+    assert_eq!(at("select public.users from t", 14), Some(qualified.clone()));
+    assert_eq!(at(r#"select "Users" from t"#, 9), Some(quoted));
+    assert_eq!(at("-- users", 4), None);
+    assert_eq!(at("select 'users'", 9), None);
+    assert_eq!(at("select /* users */ 1", 12), None);
+    assert_eq!(at("", 0), None);
+
+    assert_eq!(
+      parse_object_ref("  public.users  ", Driver::Postgres),
+      Some(ObjectRef {
+        schema: Some("public".into()),
+        name: "users".into(),
+        schema_quoted: false,
+        name_quoted: false,
+      })
+    );
+    assert_eq!(
+      parse_object_ref(r#""weird name""#, Driver::Postgres),
+      Some(ObjectRef {
+        schema: None,
+        name: "weird name".into(),
+        schema_quoted: false,
+        name_quoted: true,
+      })
+    );
+    assert_eq!(parse_object_ref("select 1", Driver::Postgres), None);
+    assert_eq!(
+      object_at_cursor("select `Users` from t", CursorPosition { row: 0, col: 9 }, Driver::MySql),
+      Some(ObjectRef {
+        schema: None,
+        name: "Users".into(),
+        schema_quoted: false,
+        name_quoted: true,
+      })
+    );
   }
 }
