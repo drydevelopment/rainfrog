@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::sync::OnceLock;
 
 use color_eyre::eyre::Result;
-use crossterm::event::{KeyEvent, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent, MouseEvent, MouseEventKind};
 use ratatui::prelude::*;
 use ratatui_textarea::{CursorMove, Input, Key, TextArea, WrapMode};
 use tokio::sync::mpsc::UnboundedSender;
@@ -815,7 +815,7 @@ fn extend_visual_line_highlight(buf: &mut Buffer, inner: Rect, select_style: Sty
 impl Component for Editor<'_> {
   fn captures_key(&self, key: crossterm::event::KeyEvent) -> bool {
     self.vim_state.mode == Mode::Insert
-      && matches!(key.code, crossterm::event::KeyCode::Char('?'))
+      && matches!(key.code, KeyCode::Char('?') | KeyCode::Char(':'))
       && key.modifiers.is_empty()
   }
 
@@ -1068,7 +1068,7 @@ mod tests {
   use super::*;
   use crate::completion::{CompletionKind, CompletionSource, CursorPosition, TextRange};
   use crate::{components::app_state_with_focus, tui::Event};
-  use crossterm::event::KeyCode;
+  use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
   use ratatui::backend::TestBackend;
 
   #[test]
@@ -1619,6 +1619,16 @@ mod tests {
       .flat_map(|y| (0..buf.area.width).map(move |x| buf[(x, y)].symbol().to_owned()))
       .collect();
     assert!(!rendered.contains("00:"), "editor title should not show stopwatch duration");
+  }
+
+  #[test]
+  fn insert_colon_is_captured_normal_colon_is_not() {
+    let mut editor = Editor::new();
+    editor.vim_state = Vim::new(Mode::Insert);
+    let colon = KeyEvent::new(KeyCode::Char(':'), KeyModifiers::NONE);
+    assert!(editor.captures_key(colon), "Insert : must type a colon");
+    editor.vim_state = Vim::new(Mode::Normal);
+    assert!(!editor.captures_key(colon), "Normal : must reach App as Commands");
   }
 
   #[test]

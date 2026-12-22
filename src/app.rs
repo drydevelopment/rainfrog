@@ -33,10 +33,10 @@ use crate::{
   focus::Focus,
   formatter,
   popups::{
-    PopUp, PopUpPayload, confirm_bypass::ConfirmBypass, confirm_export::ConfirmExport,
-    confirm_query::ConfirmQuery, confirm_script::ConfirmScript, confirm_tx::ConfirmTx,
-    confirm_yank::ConfirmYank, execute_chooser::ExecuteChooser, exporting::Exporting, help::Help,
-    name_favorite::NameFavorite,
+    PopUp, PopUpPayload, command_palette::CommandPalette, confirm_bypass::ConfirmBypass,
+    confirm_export::ConfirmExport, confirm_query::ConfirmQuery, confirm_script::ConfirmScript,
+    confirm_tx::ConfirmTx, confirm_yank::ConfirmYank, execute_chooser::ExecuteChooser,
+    exporting::Exporting, help::Help, name_favorite::NameFavorite,
   },
   tui,
   ui::center,
@@ -913,6 +913,12 @@ impl App {
                 Some(PopUpPayload::Cancel) => {
                   self.last_focused_component();
                 },
+                Some(PopUpPayload::Dispatch(action)) => {
+                  self.last_focused_component();
+                  if !matches!(action, Action::ShowCommandPalette) {
+                    action_tx.send(action)?;
+                  }
+                },
                 Some(PopUpPayload::NamedFavorite(name, query_lines)) => {
                   self.state.favorites.add_entry(name, query_lines);
                   self.set_focus(Focus::Editor);
@@ -1100,6 +1106,11 @@ impl App {
             } else if self.popup.is_none() {
               self.help_open = true;
               self.set_popup(Box::new(Help::new(self.last_focused_component, &self.config)));
+            }
+          },
+          Action::ShowCommandPalette => {
+            if self.popup.is_none() {
+              self.set_popup(Box::new(CommandPalette::new(&self.config)));
             }
           },
           Action::ShowDataOutput | Action::ShowDataResults => {},
@@ -1731,6 +1742,7 @@ mod tests {
     assert!(!text.contains("ALT + E"));
     assert!(text.contains("Buffer"));
     assert!(text.contains("Help"));
+    assert!(!text.contains("Commands"), "compact footer must not grow the palette");
     let abort = footer_help_text(&config, Focus::Editor, true, "", Some("NORMAL"));
     assert!(abort.contains("Abort"));
     assert!(!abort.contains("Abort") || abort.matches("Abort").count() == 1);

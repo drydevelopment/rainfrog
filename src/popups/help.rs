@@ -120,7 +120,8 @@ fn help_group(action: &Action) -> &'static str {
     | Action::CycleFocusBackwards
     | Action::ToggleDataFullscreen
     | Action::IncreaseSectionSize
-    | Action::DecreaseSectionSize => "Focus / layout",
+    | Action::DecreaseSectionSize
+    | Action::ShowCommandPalette => "Focus / layout",
     Action::SubmitEditorQuery
     | Action::SubmitEditorQueryBypassParser
     | Action::SubmitEditorBuffer
@@ -191,6 +192,8 @@ mod tests {
     assert!(body.contains("F5"));
     assert!(body.contains("CTRL + ENTER"));
     assert!(!body.contains("SubmitEditorQuery"));
+    assert!(!body.contains("ShowCommandPalette"));
+    assert!(body.contains("Commands"));
     assert!(!body.contains("src/vim.rs"));
     assert!(body.contains("  h j k l"));
   }

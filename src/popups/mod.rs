@@ -16,6 +16,7 @@ pub enum PopUpKind {
   Help,
 }
 
+pub mod command_palette;
 pub mod confirm_bypass;
 pub mod confirm_export;
 pub mod confirm_query;
@@ -44,6 +45,7 @@ pub enum PopUpPayload {
   NamedFavorite(String, Vec<String>),
   SubmitQuery { query: String, bypass: bool, buffer: bool },
   ConfirmScript { statements: Vec<String>, bypass: bool },
+  Dispatch(crate::action::Action),
 }
 
 pub trait PopUp {

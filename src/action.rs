@@ -44,6 +44,7 @@ pub enum Action {
   Refresh,
   Error(String),
   Help,
+  ShowCommandPalette,
   SubmitEditorQuery,
   SubmitEditorQueryBypassParser,
   SubmitEditorBuffer,
@@ -114,6 +115,7 @@ impl Action {
       Action::FormatQuery => "Format".to_owned(),
       Action::AbortQuery => "Abort".to_owned(),
       Action::Help => "Help".to_owned(),
+      Action::ShowCommandPalette => "Commands".to_owned(),
       Action::FocusMenu => "Focus Schema".to_owned(),
       Action::FocusEditor => "Focus Query".to_owned(),
       Action::FocusData => "Focus Results".to_owned(),
@@ -136,5 +138,38 @@ impl Action {
       Action::TriggerCompletion => "Complete".to_owned(),
       other => other.to_string(),
     }
+  }
+
+  /// Bindable user-facing actions, excluding the palette itself.
+  pub fn palette_eligible(&self) -> bool {
+    matches!(
+      self,
+      Action::SubmitEditorQuery
+        | Action::SubmitEditorQueryBypassParser
+        | Action::SubmitEditorBuffer
+        | Action::FormatQuery
+        | Action::AbortQuery
+        | Action::Help
+        | Action::FocusMenu
+        | Action::FocusEditor
+        | Action::FocusHistory
+        | Action::FocusData
+        | Action::FocusFavorites
+        | Action::CycleFocusForwards
+        | Action::CycleFocusBackwards
+        | Action::ToggleDataFullscreen
+        | Action::IncreaseSectionSize
+        | Action::DecreaseSectionSize
+        | Action::ShowDataOutput
+        | Action::ShowDataResults
+        | Action::PrevResultTab
+        | Action::NextResultTab
+        | Action::CloseResultTab
+        | Action::ClearExecutionLog
+        | Action::RequestExternalEditor
+        | Action::Quit
+        | Action::LoadMenu
+        | Action::TriggerCompletion
+    )
   }
 }

@@ -360,6 +360,33 @@ impl KeyBindings {
     });
     pairs
   }
+
+  pub fn palette_entries(&self) -> Vec<(Action, String, String)> {
+    let mut entries = Vec::new();
+    for focus in
+      [Focus::Editor, Focus::Menu, Focus::Data, Focus::History, Focus::Favorites, Focus::PopUp]
+    {
+      for (_, action) in self.listed_bindings(focus) {
+        if !action.palette_eligible() {
+          continue;
+        }
+        if entries.iter().any(|(existing, _, _)| existing == &action) {
+          continue;
+        }
+        let hint = Self::preferred_palette_hint(self.hints_for_action(focus, &action));
+        entries.push((action.clone(), action.help_label(), hint));
+      }
+    }
+    entries.sort_by(|left, right| left.1.cmp(&right.1).then(left.2.cmp(&right.2)));
+    entries
+  }
+
+  fn preferred_palette_hint(mut hints: Vec<String>) -> String {
+    hints.sort_by(|left, right| {
+      palette_hint_rank(left).cmp(&palette_hint_rank(right)).then(left.cmp(right))
+    });
+    hints.into_iter().next().unwrap_or_default()
+  }
 }
 
 impl<'de> Deserialize<'de> for KeyBindings {
@@ -592,6 +619,16 @@ fn key_sequence_to_hint(key_sequence: &[KeyEvent]) -> String {
       format!("<{hint}>")
     })
     .collect()
+}
+
+fn palette_hint_rank(hint: &str) -> u8 {
+  if hint.starts_with("<f") {
+    0
+  } else if hint.chars().count() == 1 {
+    1
+  } else {
+    2
+  }
 }
 
 pub fn parse_key_sequence(raw: &str) -> Result<Vec<KeyEvent>, String> {
@@ -883,6 +920,18 @@ mod tests {
     assert_eq!(data.get(&parse_key_sequence("[").unwrap()), Some(&Action::PrevResultTab));
     assert_eq!(data.get(&parse_key_sequence("]").unwrap()), Some(&Action::NextResultTab));
     assert_eq!(data.get(&parse_key_sequence("x").unwrap()), Some(&Action::CloseResultTab));
+    for focus in [Focus::Menu, Focus::Editor, Focus::History, Focus::Data, Focus::Favorites] {
+      let keymap = c.keybindings.get(&focus).unwrap();
+      assert_eq!(
+        keymap.get(&parse_key_sequence(":").unwrap()),
+        Some(&Action::ShowCommandPalette),
+        ": must open Commands in {focus:?}"
+      );
+    }
+    assert_eq!(
+      c.keybindings.get(&Focus::PopUp).unwrap().get(&parse_key_sequence(":").unwrap()),
+      None
+    );
   }
 
   #[test]
