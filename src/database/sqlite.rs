@@ -428,6 +428,10 @@ impl Database for SqliteDriver {
     }
     format!("select sql as definition from sqlite_master where type = 'view' and name = '{view}'")
   }
+
+  fn preview_table_definition_query(&self, _schema: &str, table: &str) -> String {
+    format!("select sql as definition from sqlite_master where type = 'table' and name = '{table}'")
+  }
 }
 
 impl SqliteDriver {

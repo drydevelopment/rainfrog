@@ -5,6 +5,7 @@ use ratatui::{
 };
 
 use super::{PopUp, PopUpKind, PopUpPayload};
+use crate::action::ExplainWrapMode;
 use crate::sql_script::ExecuteChoice;
 
 #[derive(Debug)]
@@ -12,12 +13,17 @@ pub struct ExecuteChooser {
   options: Vec<ExecuteChoice>,
   selected: usize,
   bypass: bool,
+  wrap: Option<ExplainWrapMode>,
 }
 
 impl ExecuteChooser {
-  pub fn new(options: Vec<ExecuteChoice>, bypass: bool) -> Self {
+  pub fn new(options: Vec<ExecuteChoice>, bypass: bool, wrap: Option<ExplainWrapMode>) -> Self {
     let selected = options.iter().position(|choice| choice.current).unwrap_or(0);
-    Self { options, selected, bypass }
+    Self { options, selected, bypass, wrap }
+  }
+
+  fn heading(&self) -> &'static str {
+    if self.wrap.is_some() { "Explain" } else { "Execute" }
   }
 }
 
@@ -48,6 +54,7 @@ impl PopUp for ExecuteChooser {
           query: choice.query.clone(),
           bypass: self.bypass,
           buffer: choice.buffer,
+          wrap: self.wrap,
         }))
       },
       KeyCode::Esc => Ok(Some(PopUpPayload::Cancel)),
@@ -57,9 +64,9 @@ impl PopUp for ExecuteChooser {
 
   fn get_cta_text(&self, _app_state: &crate::app::AppState) -> String {
     if self.options.is_empty() {
-      return "Execute".to_owned();
+      return self.heading().to_owned();
     }
-    let mut lines = vec!["Execute".to_owned()];
+    let mut lines = vec![self.heading().to_owned()];
     for (index, choice) in self.options.iter().enumerate() {
       let marker = if index == self.selected { '>' } else { ' ' };
       lines.push(format!("{marker} {}", choice.label));
@@ -69,9 +76,9 @@ impl PopUp for ExecuteChooser {
 
   fn get_cta(&self, _app_state: &crate::app::AppState) -> Text<'static> {
     if self.options.is_empty() {
-      return Text::from("Execute");
+      return Text::from(self.heading());
     }
-    let mut lines = vec![Line::from("Execute")];
+    let mut lines = vec![Line::from(self.heading())];
     for (index, choice) in self.options.iter().enumerate() {
       let marker = if index == self.selected { '>' } else { ' ' };
       let content = format!("{marker} {}", choice.label);
@@ -82,11 +89,15 @@ impl PopUp for ExecuteChooser {
   }
 
   fn get_actions_text(&self, _app_state: &crate::app::AppState) -> String {
-    "J/K move  ENTER run  ESC cancel".to_owned()
+    if self.wrap.is_some() {
+      "J/K move  ENTER explain  ESC cancel".to_owned()
+    } else {
+      "J/K move  ENTER run  ESC cancel".to_owned()
+    }
   }
 
   fn get_title(&self) -> &'static str {
-    " Execute "
+    if self.wrap.is_some() { " Explain " } else { " Execute " }
   }
 
   fn kind(&self) -> PopUpKind {
@@ -126,7 +137,7 @@ mod tests {
         buffer: true,
       },
     ];
-    let mut chooser = ExecuteChooser::new(options, false);
+    let mut chooser = ExecuteChooser::new(options, false, None);
     let mut state = app_state_with_focus(Focus::PopUp);
     chooser.handle_key_events(KeyEvent::from(KeyCode::Char('j')), &mut state).unwrap();
     let payload = chooser.handle_key_events(KeyEvent::from(KeyCode::Enter), &mut state).unwrap();
@@ -140,5 +151,18 @@ mod tests {
       Some(_) => panic!("expected buffer submit"),
       None => panic!("expected a payload"),
     }
+  }
+
+  #[test]
+  fn explain_chooser_uses_explain_title() {
+    let options = vec![ExecuteChoice {
+      label: "select 1".into(),
+      query: "select 1;".into(),
+      current: true,
+      buffer: false,
+    }];
+    let chooser = ExecuteChooser::new(options, false, Some(ExplainWrapMode::Plan));
+    assert_eq!(chooser.get_title(), " Explain ");
+    assert!(chooser.get_cta_text(&app_state_with_focus(Focus::PopUp)).starts_with("Explain"));
   }
 }
