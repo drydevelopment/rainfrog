@@ -11,6 +11,7 @@ Fork versions are `{upstream}-dry.N` (for example `0.4.7-dry.1`): fork cut `N` o
 ### Added
 
 - Switch named `[db]` connections from Schema without restarting (Results and Output reset; Query stays).
+- TUI password prompt when the keychain misses; F4 focuses Connections.
 
 ## [0.4.7-dry.5] - 2026-12-20
 

@@ -1630,6 +1630,7 @@ mod tests {
     let rendered: String =
       terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect();
     assert!(rendered.contains("F5"), "empty editor should hint F5: {rendered}");
+    assert!(!rendered.contains("F4"), "empty editor hint must not include F4: {rendered}");
     editor.textarea.insert_str("select 1");
     terminal.draw(|frame| editor.draw(frame, frame.area(), &state).unwrap()).unwrap();
     let rendered: String =

@@ -872,7 +872,18 @@ mod tests {
           "{chord} must not be a default pane jump in {focus:?}"
         );
       }
+      assert_eq!(
+        keymap.get(&parse_key_sequence("<F4>").unwrap()),
+        Some(&Action::FocusConnections),
+        "missing F4 Connections in {focus:?}"
+      );
     }
+    let popup = c.keybindings.get(&Focus::PopUp).unwrap();
+    assert_eq!(
+      popup.get(&parse_key_sequence("<F4>").unwrap()),
+      None,
+      "F4 must not leave a password popup"
+    );
     let editor = c.keybindings.get(&Focus::Editor).unwrap();
     assert_eq!(editor.get(&parse_key_sequence("<F5>").unwrap()), Some(&Action::SubmitEditorQuery));
     assert_eq!(

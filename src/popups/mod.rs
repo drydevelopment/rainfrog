@@ -26,6 +26,7 @@ pub mod execute_chooser;
 pub mod exporting;
 pub mod help;
 pub mod name_favorite;
+pub mod password;
 
 // since popups are meant to overlay the entire app and capture
 // all input, we have a payload representing when a popup is exited
@@ -44,10 +45,16 @@ pub enum PopUpPayload {
   NamedFavorite(String, Vec<String>),
   SubmitQuery { query: String, bypass: bool, buffer: bool },
   ConfirmScript { statements: Vec<String>, bypass: bool },
+  SwitchWithPassword { name: String, password: String, save: bool },
 }
 
 pub trait PopUp {
   #[allow(unused_variables)]
+  /// Give text input priority over configured shortcuts while this popup is open.
+  fn captures_key(&self, _key: KeyEvent) -> bool {
+    false
+  }
+
   fn handle_key_events(
     &mut self,
     key: KeyEvent,

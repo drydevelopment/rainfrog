@@ -32,12 +32,12 @@ use crate::{
   external_editor,
   focus::Focus,
   formatter,
-  keyring::try_get_password,
+  keyring::{Password, save_password, try_get_password},
   popups::{
     PopUp, PopUpPayload, confirm_bypass::ConfirmBypass, confirm_export::ConfirmExport,
     confirm_query::ConfirmQuery, confirm_script::ConfirmScript, confirm_tx::ConfirmTx,
     confirm_yank::ConfirmYank, execute_chooser::ExecuteChooser, exporting::Exporting, help::Help,
-    name_favorite::NameFavorite,
+    name_favorite::NameFavorite, password::PasswordPrompt,
   },
   tui,
   ui::center,
@@ -49,12 +49,19 @@ const MIN_SECTION_PERCENT: u16 = 10;
 const MAX_SECTION_PERCENT: u16 = 90;
 const SECTION_RESIZE_STEP: i16 = 5;
 const BUSY_SWITCH_MESSAGE: &str = "A query is running. Abort it first.";
+const NO_CONNECTIONS_MESSAGE: &str = "No named connections in config.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SwitchPreflight {
   NoOp,
   Busy,
   Ready,
+}
+
+#[derive(Debug)]
+enum PreparedSwitch {
+  Ready { driver: Driver, cli: Cli },
+  NeedPassword { name: String, username: String },
 }
 
 fn database_for_driver(driver: Driver) -> Box<dyn Database> {
@@ -688,6 +695,7 @@ impl App {
       Focus::Menu => self.components.menu.captures_key(key),
       Focus::Favorites => self.components.favorites.captures_key(key),
       Focus::Editor => self.components.editor.captures_key(key),
+      Focus::PopUp => self.popup.as_ref().is_some_and(|popup| popup.captures_key(key)),
       _ => false,
     };
     if captured {
@@ -778,16 +786,88 @@ impl App {
     }
   }
 
-  fn prepare_connection_switch(&self, name: &str) -> Result<(Driver, Cli)> {
+  fn start_connection_switch(&mut self, name: &str) -> Option<PreparedSwitch> {
+    match self.switch_preflight(name) {
+      SwitchPreflight::NoOp => None,
+      SwitchPreflight::Busy => {
+        self.set_data_state(Some(Err(eyre!(BUSY_SWITCH_MESSAGE))), None);
+        None
+      },
+      SwitchPreflight::Ready => match self.prepare_connection_switch(name) {
+        Err(error) => {
+          self.set_data_state(Some(Err(error)), None);
+          None
+        },
+        Ok(prepared) => Some(prepared),
+      },
+    }
+  }
+
+  fn prepare_connection_switch(&self, name: &str) -> Result<PreparedSwitch> {
     let conn = self.config.db.get(name).ok_or_else(|| eyre!("Unknown connection '{name}'"))?;
-    let password = match &conn.connection {
-      ConnectionString::Raw { .. } => None,
-      ConnectionString::Structured { details } => Some(
-        try_get_password(name, &details.username)?
-          .ok_or_else(|| eyre!("Password not in keychain for '{name}'"))?,
-      ),
+    match &conn.connection {
+      ConnectionString::Raw { .. } => {
+        let (driver, cli) = connection_cli(&self.config, name, None)?;
+        Ok(PreparedSwitch::Ready { driver, cli })
+      },
+      ConnectionString::Structured { details } => {
+        match try_get_password(name, &details.username)? {
+          Some(password) => {
+            let (driver, cli) = connection_cli(&self.config, name, Some(password))?;
+            Ok(PreparedSwitch::Ready { driver, cli })
+          },
+          None => Ok(PreparedSwitch::NeedPassword {
+            name: name.to_owned(),
+            username: details.username.clone(),
+          }),
+        }
+      },
+    }
+  }
+
+  fn focus_named_connections(&mut self) {
+    if self.config.db.is_empty() {
+      self.set_data_state(Some(Err(eyre!(NO_CONNECTIONS_MESSAGE))), None);
+      return;
+    }
+    self.set_focus(Focus::Menu);
+    self.components.menu.focus_connections(self.state.connection_name.as_deref());
+  }
+
+  fn save_switch_password(&self, name: &str, password: &Password) {
+    let Some(conn) = self.config.db.get(name) else {
+      return;
     };
-    connection_cli(&self.config, name, password)
+    let ConnectionString::Structured { details } = &conn.connection else {
+      return;
+    };
+    if let Err(error) = save_password(name, &details.username, password) {
+      log::error!("could not save connection password: {error:#}");
+    }
+  }
+
+  async fn complete_connection_switch(
+    &mut self,
+    database: &mut Box<dyn Database>,
+    tui: &mut tui::Tui,
+    action_tx: &mpsc::UnboundedSender<Action>,
+    new_driver: Driver,
+    cli: Cli,
+    name: String,
+  ) -> Result<()> {
+    let mut candidate = database_for_driver(new_driver);
+    match candidate.init(cli).await {
+      Err(error) => {
+        self.set_data_state(Some(Err(error)), None);
+      },
+      Ok(_) => {
+        *database = candidate;
+        self.apply_successful_switch(new_driver, name, database.builtin_functions());
+        tui.set_title(format!("rainfrog({})", self.state.connection_label))?;
+        action_tx.send(Action::LoadMenu)?;
+      },
+    }
+    Ok(())
   }
 
   fn apply_successful_switch(&mut self, driver: Driver, name: String, builtins: &[&str]) {
@@ -961,6 +1041,30 @@ impl App {
                     self.set_focus(Focus::Data);
                   }
                 },
+                Some(PopUpPayload::SwitchWithPassword { name, password, save }) => {
+                  let password = Password::new(password);
+                  if save {
+                    self.save_switch_password(&name, &password);
+                  }
+                  match connection_cli(&self.config, &name, Some(password)) {
+                    Err(error) => {
+                      self.set_data_state(Some(Err(error)), None);
+                      self.set_focus(Focus::Menu);
+                    },
+                    Ok((driver, cli)) => {
+                      self
+                        .complete_connection_switch(
+                          &mut database,
+                          &mut tui,
+                          &action_tx,
+                          driver,
+                          cli,
+                          name,
+                        )
+                        .await?;
+                    },
+                  }
+                },
                 Some(PopUpPayload::Cancel) => {
                   self.last_focused_component();
                 },
@@ -1058,6 +1162,7 @@ impl App {
           Action::FocusData => self.set_focus(Focus::Data),
           Action::FocusHistory => self.set_focus(Focus::History),
           Action::FocusFavorites => self.set_focus(Focus::Favorites),
+          Action::FocusConnections => self.focus_named_connections(),
           Action::CycleFocusForwards => match self.state.focus {
             Focus::Menu => self.set_focus(Focus::Editor),
             Focus::Editor => self.set_focus(Focus::Data),
@@ -1087,33 +1192,22 @@ impl App {
             self.components.menu.set_table_list(None);
             self.completion.start_menu_load(database.as_ref())?;
           },
-          Action::SwitchConnection(name) => match self.switch_preflight(name) {
-            SwitchPreflight::NoOp => {},
-            SwitchPreflight::Busy => {
-              self.set_data_state(Some(Err(eyre!(BUSY_SWITCH_MESSAGE))), None);
+          Action::SwitchConnection(name) => match self.start_connection_switch(name) {
+            None => {},
+            Some(PreparedSwitch::NeedPassword { name, username }) => {
+              self.set_popup(Box::new(PasswordPrompt::new(name, username)));
             },
-            SwitchPreflight::Ready => match self.prepare_connection_switch(name) {
-              Err(error) => {
-                self.set_data_state(Some(Err(error)), None);
-              },
-              Ok((new_driver, cli)) => {
-                let mut candidate = database_for_driver(new_driver);
-                match candidate.init(cli).await {
-                  Err(error) => {
-                    self.set_data_state(Some(Err(error)), None);
-                  },
-                  Ok(_) => {
-                    database = candidate;
-                    self.apply_successful_switch(
-                      new_driver,
-                      name.clone(),
-                      database.builtin_functions(),
-                    );
-                    tui.set_title(format!("rainfrog({})", self.state.connection_label))?;
-                    action_tx.send(Action::LoadMenu)?;
-                  },
-                }
-              },
+            Some(PreparedSwitch::Ready { driver, cli }) => {
+              self
+                .complete_connection_switch(
+                  &mut database,
+                  &mut tui,
+                  &action_tx,
+                  driver,
+                  cli,
+                  name.clone(),
+                )
+                .await?;
             },
           },
           Action::RequestFormatQuery { lines, generation } => {
@@ -2201,5 +2295,100 @@ mod tests {
     assert_eq!(app.state.connection_label, "other");
     assert_eq!(app.state.focus, Focus::Menu);
     assert_eq!(app.state.driver, Driver::Sqlite);
+  }
+
+  fn rendered_results(app: &mut App) -> String {
+    use ratatui::{Terminal, backend::TestBackend};
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+    terminal.draw(|f| app.components.data.draw(f, f.area(), &app.state).unwrap()).unwrap();
+    terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect()
+  }
+
+  fn structured_db() -> crate::config::DatabaseConnection {
+    crate::config::DatabaseConnection {
+      driver: Driver::Postgres,
+      connection: ConnectionString::Structured {
+        details: crate::config::StructuredConnection {
+          host: "localhost".to_owned(),
+          port: 5432,
+          database: "rainfrog".to_owned(),
+          username: "tester".to_owned(),
+        },
+      },
+      default: false,
+      enable_cleartext_plugin: None,
+    }
+  }
+
+  #[test]
+  fn busy_switch_overlays_abort_first_without_opening_a_password_prompt() {
+    let mut app = test_app(Focus::Menu);
+    app.state.connection_name = Some("alpha".to_owned());
+    app.state.query_task_running = true;
+    assert!(app.start_connection_switch("zeta").is_none());
+    assert!(app.popup.is_none());
+    let rendered = rendered_results(&mut app);
+    assert!(rendered.contains(BUSY_SWITCH_MESSAGE), "busy overlay missing: {rendered}");
+  }
+
+  #[test]
+  fn missing_profile_overlays_unknown_connection() {
+    let mut app = test_app(Focus::Menu);
+    assert!(app.start_connection_switch("ghost").is_none());
+    assert!(app.popup.is_none());
+    let rendered = rendered_results(&mut app);
+    assert!(
+      rendered.contains("Unknown connection 'ghost'"),
+      "missing-profile overlay missing: {rendered}"
+    );
+  }
+
+  #[test]
+  fn keychain_miss_returns_need_password_instead_of_overlaying() {
+    let mut app = test_app(Focus::Menu);
+    app.config.db.insert("rf-pr2-no-keychain".to_owned(), structured_db());
+    match app.start_connection_switch("rf-pr2-no-keychain") {
+      Some(PreparedSwitch::NeedPassword { name, username }) => {
+        assert_eq!(name, "rf-pr2-no-keychain");
+        assert_eq!(username, "tester");
+      },
+      Some(PreparedSwitch::Ready { .. }) => {
+        panic!("expected NeedPassword; keychain unexpectedly had rf-pr2-no-keychain")
+      },
+      None => panic!("expected NeedPassword; switch was refused or overlayed"),
+    }
+    assert!(app.popup.is_none());
+    let rendered = rendered_results(&mut app);
+    assert!(
+      !rendered.contains("Password not in keychain"),
+      "keychain miss must open a TUI prompt, not overlay: {rendered}"
+    );
+  }
+
+  #[test]
+  fn f4_with_no_profiles_overlays_and_stays_on_the_current_pane() {
+    let mut app = test_app(Focus::Editor);
+    app.focus_named_connections();
+    assert_eq!(app.state.focus, Focus::Editor);
+    let rendered = rendered_results(&mut app);
+    assert!(rendered.contains(NO_CONNECTIONS_MESSAGE), "empty F4 overlay missing: {rendered}");
+  }
+
+  #[test]
+  fn f4_with_profiles_focuses_menu_connections() {
+    use crossterm::event::{KeyCode, KeyEvent};
+
+    let mut app = test_app(Focus::Editor);
+    app.config = toml::from_str(default_config_contents()).unwrap();
+    app.config.db.insert("alpha".to_owned(), named_db());
+    app.components.menu.register_config_handler(app.config.clone()).unwrap();
+    app.set_focus(Focus::Editor);
+    assert_eq!(
+      app.keybinding_action(KeyEvent::from(KeyCode::F(4))),
+      Some(&Action::FocusConnections)
+    );
+    app.focus_named_connections();
+    assert_eq!(app.state.focus, Focus::Menu);
   }
 }

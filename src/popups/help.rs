@@ -116,6 +116,7 @@ fn help_group(action: &Action) -> &'static str {
     | Action::FocusData
     | Action::FocusHistory
     | Action::FocusFavorites
+    | Action::FocusConnections
     | Action::CycleFocusForwards
     | Action::CycleFocusBackwards
     | Action::ToggleDataFullscreen
