@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use color_eyre::eyre::Result;
 use directories::{ProjectDirs, UserDirs};
@@ -108,14 +108,42 @@ pub fn get_data_dir() -> PathBuf {
   }
 }
 
+/// `$HOME/.config/rainfrog` — the XDG-style dir this fork already uses via `RAINFROG_CONFIG`.
+fn xdg_config_rainfrog_dir() -> Option<PathBuf> {
+  let home = std::env::var_os("HOME")?;
+  Some(PathBuf::from(home).join(".config").join("rainfrog"))
+}
+
+pub(crate) fn resolve_config_dir(
+  rainfrog_config: Option<PathBuf>,
+  xdg_toml_exists: bool,
+  xdg_dir: PathBuf,
+  directories_fallback: PathBuf,
+) -> PathBuf {
+  if let Some(dir) = rainfrog_config {
+    dir
+  } else if xdg_toml_exists {
+    xdg_dir
+  } else {
+    directories_fallback
+  }
+}
+
 pub fn get_config_dir() -> PathBuf {
-  if let Some(s) = CONFIG_FOLDER.clone() {
-    s
-  } else if let Some(proj_dirs) = project_directory() {
+  let xdg_dir = xdg_config_rainfrog_dir();
+  let xdg_toml_exists =
+    xdg_dir.as_ref().is_some_and(|dir| dir.join("rainfrog_config.toml").exists());
+  let fallback = if let Some(proj_dirs) = project_directory() {
     proj_dirs.config_local_dir().to_path_buf()
   } else {
     PathBuf::from(".").join(".config")
-  }
+  };
+  resolve_config_dir(
+    CONFIG_FOLDER.clone(),
+    xdg_toml_exists,
+    xdg_dir.unwrap_or_else(|| fallback.clone()),
+    fallback,
+  )
 }
 
 pub fn get_export_dir() -> PathBuf {
@@ -183,6 +211,27 @@ macro_rules! trace_dbg {
   };
 }
 
+fn is_homebrew_path(path: &Path) -> bool {
+  let s = path.to_string_lossy().replace('\\', "/");
+  s.contains("Cellar/rainfrog")
+    || s.contains("/opt/homebrew/bin/rainfrog")
+    || s.contains("/usr/local/Homebrew/")
+    || s.contains("/home/linuxbrew/")
+}
+
+fn binary_identity_lines(exe: Option<&Path>) -> String {
+  let Some(exe) = exe else {
+    return String::new();
+  };
+  let mut out = format!("\nBinary: {}", exe.display());
+  if is_homebrew_path(exe) {
+    out.push_str(
+      "\nHomebrew rainfrog is upstream. This fork: cargo install --git --tag, or a local build.",
+    );
+  }
+  out
+}
+
 pub fn version() -> String {
   let author = clap::crate_authors!();
 
@@ -190,6 +239,7 @@ pub fn version() -> String {
   let export_dir_path = get_export_dir().display().to_string();
   let data_dir_path = get_data_dir().display().to_string();
   let favorites_dir_path = get_favorites_dir().display().to_string();
+  let binary_lines = binary_identity_lines(std::env::current_exe().ok().as_deref());
 
   format!(
     "\
@@ -200,6 +250,77 @@ Authors: {author}
 Config directory: {config_dir_path}
 Export directory: {export_dir_path}
 Data directory: {data_dir_path}
-Favorites directory: {favorites_dir_path}"
+Favorites directory: {favorites_dir_path}{binary_lines}"
   )
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn resolve_config_dir_prefers_env_then_existing_xdg_toml() {
+    let env = PathBuf::from("/tmp/from-env");
+    let xdg = PathBuf::from("/home/alice/.config/rainfrog");
+    let fallback = PathBuf::from("/Users/alice/Library/Application Support/dev.rainfrog.rainfrog");
+
+    assert_eq!(
+      resolve_config_dir(Some(env.clone()), true, xdg.clone(), fallback.clone()),
+      env,
+      "RAINFROG_CONFIG wins even when the XDG toml exists",
+    );
+    assert_eq!(
+      resolve_config_dir(None, true, xdg.clone(), fallback.clone()),
+      xdg,
+      "existing ~/.config/rainfrog/rainfrog_config.toml beats Application Support",
+    );
+    assert_eq!(
+      resolve_config_dir(None, false, xdg, fallback.clone()),
+      fallback,
+      "directories crate path when the XDG toml is missing",
+    );
+  }
+
+  #[test]
+  fn homebrew_binary_lines_mention_upstream() {
+    let brew = PathBuf::from("/opt/homebrew/bin/rainfrog");
+    let brew_lines = binary_identity_lines(Some(&brew));
+    assert!(brew_lines.contains("Binary: /opt/homebrew/bin/rainfrog"), "{brew_lines}");
+    assert!(brew_lines.contains("Homebrew rainfrog is upstream"), "{brew_lines}");
+
+    let cellar = PathBuf::from("/opt/homebrew/Cellar/rainfrog/0.4.7/bin/rainfrog");
+    assert!(
+      binary_identity_lines(Some(&cellar)).contains("Homebrew rainfrog is upstream"),
+      "Cellar/rainfrog is Homebrew",
+    );
+
+    let linuxbrew = PathBuf::from("/home/linuxbrew/.linuxbrew/bin/rainfrog");
+    assert!(
+      binary_identity_lines(Some(&linuxbrew)).contains("Homebrew rainfrog is upstream"),
+      "/home/linuxbrew/ is Homebrew",
+    );
+
+    let usr_local = PathBuf::from("/usr/local/Homebrew/Cellar/rainfrog/0.4.7/bin/rainfrog");
+    assert!(
+      binary_identity_lines(Some(&usr_local)).contains("Homebrew rainfrog is upstream"),
+      "/usr/local/Homebrew/ is Homebrew",
+    );
+
+    let local = PathBuf::from("/Users/doug/Sites/rainfrog/target/debug/rainfrog");
+    let local_lines = binary_identity_lines(Some(&local));
+    assert!(local_lines.contains("Binary:"), "{local_lines}");
+    assert!(
+      !local_lines.contains("Homebrew rainfrog is upstream"),
+      "local target/debug must not look like Homebrew: {local_lines}",
+    );
+
+    assert_eq!(binary_identity_lines(None), "");
+  }
+
+  #[test]
+  fn version_prints_binary_path() {
+    let v = version();
+    assert!(v.contains("Binary:"), "{v}");
+    assert!(!v.contains("Homebrew rainfrog is upstream"), "{v}");
+  }
 }
