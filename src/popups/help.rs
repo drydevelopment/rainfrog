@@ -164,6 +164,15 @@ fn help_lines(focus: Focus, config: &Config) -> Vec<String> {
       lines.push(format!("  {}  {}", format_footer_key_hint(&hint), action.help_label()));
     }
   }
+  if focus == Focus::Menu {
+    lines.push(String::new());
+    lines.push("Connections".to_owned());
+    lines.push("  H L  Move between Connections, Schema, and objects".to_owned());
+    lines.push("  ENTER  Switch to the selected profile (current name is a no-op)".to_owned());
+    lines.push("  Y  Copy the focused profile name".to_owned());
+    lines.push("  R  Reload the catalog, not the connection".to_owned());
+    lines.push("  /  Filter tables (ignored from Connections)".to_owned());
+  }
   if focus == Focus::Editor {
     lines.push(String::new());
     lines.push("Vim".to_owned());
@@ -190,10 +199,27 @@ mod tests {
     assert!(body.contains("Query editor"));
     assert!(body.contains("Run current"));
     assert!(body.contains("F5"));
+    assert!(body.contains("F4"));
+    assert!(body.contains("Connections"));
     assert!(body.contains("CTRL + ENTER"));
     assert!(!body.contains("SubmitEditorQuery"));
+    assert!(!body.contains("SwitchConnection"));
     assert!(!body.contains("src/vim.rs"));
     assert!(body.contains("  h j k l"));
+  }
+
+  #[test]
+  fn help_schema_lists_connections_keys() {
+    let config: Config = toml::from_str(default_config_contents()).unwrap();
+    let help = Help::new(Focus::Menu, &config);
+    let body = help.lines.join("\n");
+    assert!(body.contains("Schema"));
+    assert!(body.contains("Connections"));
+    assert!(body.contains("F4"));
+    assert!(body.contains("H L"));
+    assert!(body.contains("ENTER"));
+    assert!(!body.contains("SwitchConnection"));
+    assert!(!body.contains("FocusConnections"));
   }
 
   #[test]
