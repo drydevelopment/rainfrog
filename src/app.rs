@@ -327,14 +327,21 @@ fn footer_help_parts(
   connection_label: &str,
   status: Option<&str>,
   result_tab_count: usize,
+  search_prompt: Option<&str>,
 ) -> (String, Vec<FooterAction>) {
   let left = compose_left(connection_label, status, None);
 
   let mut actions: Vec<FooterAction> = Vec::new();
+  let searching = focus == Focus::Editor && search_prompt.is_some();
   if query_task_running && focus != Focus::PopUp {
     if let Some(hint) = footer_action(config, focus, &Action::AbortQuery, "Abort") {
       actions.push(hint);
     }
+  } else if searching {
+    let pattern = search_prompt.unwrap_or("");
+    actions.push(FooterAction { keys: format!("/{pattern}"), label: "Search".to_owned() });
+    actions.push(FooterAction { keys: "N".to_owned(), label: "Next".to_owned() });
+    actions.push(FooterAction { keys: "ESC".to_owned(), label: "Cancel".to_owned() });
   } else {
     match focus {
       Focus::Editor => {
@@ -405,7 +412,11 @@ fn footer_help_parts(
       },
     }
   }
-  if let Some(hint) = footer_action(config, focus, &Action::Help, "Help") {
+  if searching {
+    if let Some(hint) = footer_action_preferring(config, focus, &Action::Help, "Help", &["<f1>"]) {
+      actions.push(hint);
+    }
+  } else if let Some(hint) = footer_action(config, focus, &Action::Help, "Help") {
     actions.push(hint);
   } else {
     actions.push(FooterAction { keys: "?".to_owned(), label: "Help".to_owned() });
@@ -479,7 +490,28 @@ fn footer_help_text(
   status: Option<&str>,
 ) -> String {
   let (left, actions) =
-    footer_help_parts(config, focus, query_task_running, connection_label, status, 0);
+    footer_help_parts(config, focus, query_task_running, connection_label, status, 0, None);
+  compose_footer(&left, &actions)
+}
+
+#[cfg(test)]
+fn footer_help_text_with_search(
+  config: &Config,
+  focus: Focus,
+  query_task_running: bool,
+  connection_label: &str,
+  status: Option<&str>,
+  search_prompt: Option<&str>,
+) -> String {
+  let (left, actions) = footer_help_parts(
+    config,
+    focus,
+    query_task_running,
+    connection_label,
+    status,
+    0,
+    search_prompt,
+  );
   compose_footer(&left, &actions)
 }
 
@@ -852,9 +884,12 @@ impl App {
             }
           },
           tui::Event::Key(key) => {
-            if let Some(action) = self.keybinding_action(key) {
+            if let Some(action) = self.keybinding_action(key).cloned() {
+              if self.state.focus == Focus::Editor {
+                self.components.editor.commit_search_keep_cursor();
+              }
               log::info!("Got action: {action:?}");
-              action_tx.send(action.clone())?;
+              action_tx.send(action)?;
               event_consumed = true;
             } else if let Some(popup) = &mut self.popup
               && self.config.keybindings.contains_key(&self.state.focus)
@@ -1433,6 +1468,11 @@ impl App {
     let left = compose_left(&self.state.connection_label, status.as_deref(), duration.as_deref());
     let result_tab_count =
       if self.state.focus == Focus::Data { self.components.data.result_tab_count() } else { 0 };
+    let search_prompt = if self.state.focus == Focus::Editor {
+      self.components.editor.search_prompt_text()
+    } else {
+      None
+    };
     let (_, actions) = footer_help_parts(
       &self.config,
       self.state.focus,
@@ -1440,6 +1480,7 @@ impl App {
       &self.state.connection_label,
       status.as_deref(),
       result_tab_count,
+      search_prompt,
     );
     let (show_left, actions, fallback) = fit_footer(&left, actions, area.width as usize);
     let mut spans = Vec::new();
@@ -1739,6 +1780,15 @@ mod tests {
     let output = footer_help_text(&config, Focus::Data, false, "", Some("Output"));
     assert!(output.contains("Results"));
     assert!(output.contains("Clear"));
+    let search =
+      footer_help_text_with_search(&config, Focus::Editor, false, "", Some("/foo"), Some("foo"));
+    assert!(search.contains("/foo"));
+    assert!(search.contains("Search"));
+    assert!(search.contains("ESC"));
+    assert!(search.contains("Cancel"));
+    assert!(search.contains("F1"));
+    assert!(!search.contains("Current"));
+    assert!(!search.contains("? Help"));
   }
 
   #[test]
