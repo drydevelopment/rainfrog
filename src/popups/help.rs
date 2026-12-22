@@ -138,7 +138,15 @@ fn help_group(action: &Action) -> &'static str {
     | Action::NextResultTab
     | Action::CloseResultTab
     | Action::ClearExecutionLog => "Results",
+    Action::NavigateToObject => "Schema",
     _ => "Pane",
+  }
+}
+
+fn ensure_section(lines: &mut Vec<String>, heading: &str) {
+  if !lines.iter().any(|line| line == heading) {
+    lines.push(String::new());
+    lines.push(heading.to_owned());
   }
 }
 
@@ -167,6 +175,8 @@ fn help_lines(focus: Focus, config: &Config) -> Vec<String> {
     }
   }
   if focus == Focus::Editor {
+    ensure_section(&mut lines, "Schema");
+    lines.push("  Menu / filters Schema; it is not editor search.".to_owned());
     lines.push(String::new());
     lines.push("Parameters".to_owned());
     lines.push(
@@ -192,6 +202,17 @@ fn help_lines(focus: Focus, config: &Config) -> Vec<String> {
     lines.push("  h j k l  motions; w/b/e words; V visual-line; yy/dd/p yank/cut/put".to_owned());
     lines.push("  j/k move by line; J joins; p pastes after, P before".to_owned());
     lines.push("  Insert: ESC normal. F1 opens Help (`?` inserts a question mark).".to_owned());
+  }
+  if focus == Focus::Menu {
+    ensure_section(&mut lines, "Preview");
+    lines.push("  ENTER  Rows (functions: Schema Definition)".to_owned());
+    lines.push("  1  Columns".to_owned());
+    lines.push("  2  Constraints (views: Schema Definition)".to_owned());
+    lines.push("  3  Indexes".to_owned());
+    lines.push("  4  RLS Policies".to_owned());
+    lines.push("  D  DDL".to_owned());
+    lines.push("  Y  Copy Name".to_owned());
+    lines.push("  /  Filter".to_owned());
   }
   if focus == Focus::Data {
     lines.push(String::new());
@@ -235,6 +256,26 @@ mod tests {
     assert!(!body.contains("ExplainAnalyzeEditorQuery"));
     assert!(!body.contains("src/vim.rs"));
     assert!(body.contains("  h j k l"));
+    assert!(body.contains("Go to Object"));
+    assert!(body.contains("F3"));
+    assert!(body.contains("Menu / filters Schema"));
+    assert!(!body.contains("NavigateToObject"));
+  }
+
+  #[test]
+  fn help_schema_lists_preview_keys() {
+    let config: Config = toml::from_str(default_config_contents()).unwrap();
+    let help = Help::new(Focus::Menu, &config);
+    let body = help.lines.join("\n");
+    assert!(body.contains("Schema"));
+    assert!(body.contains("DDL"));
+    assert!(body.contains("  D  DDL"));
+    assert!(body.contains("  1  Columns"));
+    assert!(body.contains("  4  RLS Policies"));
+    assert!(body.contains("  Y  Copy Name"));
+    assert!(body.contains("  /  Filter"));
+    assert!(!body.contains("NavigateToObject"));
+    assert!(!body.contains("Go to Object"));
   }
 
   #[test]

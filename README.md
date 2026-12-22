@@ -519,7 +519,13 @@ characters.
 | `Backspace`                  | focus on tables                   |
 | `Enter` when searching       | focus on tables                   |
 | `Enter` with selected schema | focus on tables                   |
-| `Enter` with selected table  | preview table (100 rows)          |
+| `Enter` with selected table  | preview 100 rows in Results (does not replace the query) |
+| `1`                          | preview columns                   |
+| `2`                          | preview constraints (views: schema definition) |
+| `3`                          | preview indexes                   |
+| `4`                          | preview RLS policies              |
+| `d`                          | preview table / view / function DDL |
+| `y`                          | copy schema or object name        |
 | `R`                          | reload schemas and tables         |
 
 <!-- TOC --><a name="query-editor"></a>
@@ -545,6 +551,7 @@ Vim keybindings in rainfrog can be found at [vim.rs](./src/vim.rs).
 | Keybinding        | Description                            |
 | ----------------- | -------------------------------------- |
 | `F5`, `Ctrl+Enter` | Run the statement under the caret      |
+| `F3`              | Jump to the schema object under the caret |
 | `F9`              | Run every statement in the buffer      |
 | `F2`              | Scratch consoles (switch, new, close, rename) |
 | `F10`             | Explain the current statement          |
