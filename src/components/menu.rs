@@ -61,6 +61,7 @@ pub trait SettableTableList<'a> {
 
 pub trait MenuComponent<'a>: Component + SettableTableList<'a> {
   fn focus_connections(&mut self, current: Option<&str>);
+  fn connections_focused(&self) -> bool;
   fn select_object(&mut self, object: &ObjectRef) -> bool;
 }
 
@@ -665,6 +666,10 @@ impl MenuComponent<'_> for Menu {
     {
       self.connection_index = index;
     }
+  }
+
+  fn connections_focused(&self) -> bool {
+    self.menu_focus == MenuFocus::Connections
   }
 
   fn select_object(&mut self, object: &ObjectRef) -> bool {

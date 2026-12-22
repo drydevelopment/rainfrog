@@ -8,7 +8,7 @@ use ratatui::{
 };
 use sqlparser::ast::Statement;
 
-use crate::{app::AppState, database::Rows};
+use crate::{app::AppState, database::Rows, keyring::Password};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PopUpKind {
@@ -31,6 +31,7 @@ pub mod exporting;
 pub mod help;
 pub mod name_favorite;
 pub mod parameters;
+pub mod password;
 pub mod rename_console;
 
 // since popups are meant to overlay the entire app and capture
@@ -86,10 +87,20 @@ pub enum PopUpPayload {
     name: String,
   },
   ConsoleCapReached,
+  SwitchWithPassword {
+    name: String,
+    password: Password,
+    save: bool,
+  },
 }
 
 pub trait PopUp {
   #[allow(unused_variables)]
+  /// Give text input priority over configured shortcuts while this popup is open.
+  fn captures_key(&self, _key: KeyEvent) -> bool {
+    false
+  }
+
   fn handle_key_events(
     &mut self,
     key: KeyEvent,

@@ -19,6 +19,7 @@ Fork versions are `{upstream}-dry.N` (for example `0.4.7-dry.1`): fork cut `N` o
 - Schema table DDL (`d`) shows `CREATE TABLE` for Postgres, SQLite, and MySQL (best-effort on DuckDB and Oracle).
 - F3 jumps from the identifier under the caret to that Schema object.
 - Switch named `[db]` connections from Schema without restarting (Results and Output reset; Query stays).
+- TUI password prompt when the keychain misses; F4 focuses Connections.
 
 ### Changed
 

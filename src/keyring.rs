@@ -155,6 +155,25 @@ pub fn try_get_password(connection_name: &str, username: &str) -> Result<Option<
   }
 }
 
+/// Save a password without printing. A locked or missing store is a no-op so
+/// the in-app switch can still use the password for this session.
+pub fn save_password(connection_name: &str, username: &str, password: &Password) -> Result<()> {
+  let entry = match open_password_entry(connection_name, username, false) {
+    Ok((entry, _)) => entry,
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    Err(error) if error.is::<shared::LockUnavailable>() => return Ok(()),
+    Err(error) if storage_unavailable(&error) => return Ok(()),
+    Err(error) => return Err(error).wrap_err("Failed to open keyring to save password"),
+  };
+  match entry.set_password(password.as_ref()).wrap_err("Failed to save password in keyring") {
+    Ok(()) => Ok(()),
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    Err(error) if error.is::<shared::LockUnavailable>() => Ok(()),
+    Err(error) if storage_unavailable(&error) => Ok(()),
+    Err(error) => Err(error),
+  }
+}
+
 pub fn get_password(
   connection_name: &str,
   username: &str,

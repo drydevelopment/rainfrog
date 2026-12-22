@@ -157,7 +157,7 @@ pub fn extract_driver_from_url(url: &str) -> Result<Driver> {
 pub fn connection_cli(
   config: &Config,
   name: &str,
-  password: Option<Password>,
+  password: Option<&Password>,
 ) -> Result<(Driver, Cli)> {
   let conn =
     config.db.get(name).ok_or_else(|| eyre::Report::msg(format!("Unknown connection '{name}'")))?;
@@ -394,7 +394,7 @@ mod tests {
   fn connection_cli_reconstructs_structured_url_from_password() {
     let config = named_config();
     let (driver, cli) =
-      connection_cli(&config, "wastebits-local", Some(Password::new("s3cret"))).unwrap();
+      connection_cli(&config, "wastebits-local", Some(&Password::new("s3cret"))).unwrap();
     assert_eq!(driver, Driver::Postgres);
     assert_eq!(cli.connection_name.as_deref(), Some("wastebits-local"));
     assert_eq!(
