@@ -197,6 +197,12 @@ pub trait Database {
   fn preview_function_definition_query(&self, _schema: &str, _function: &str) -> String {
     "select 'Function definition preview is not available for this driver' as message".to_owned()
   }
+
+  /// Returns a query that can be used to preview `CREATE TABLE` (or equivalent)
+  /// DDL. Prefer a one-column `definition` result so the grid paints as Explain.
+  fn preview_table_definition_query(&self, _schema: &str, _table: &str) -> String {
+    "select 'Table definition preview is not available for this driver' as message".to_owned()
+  }
 }
 
 fn get_first_query(query: String, driver: Driver) -> Result<(String, Statement), ParseError> {
@@ -373,7 +379,7 @@ fn get_statement_execution_type(statement: &Statement) -> ExecutionTypeInfo {
 // as an option instead of setting `analyze`. if it is given more than once, postgres uses the last
 // one. `false`, `off` and zero (e.g. `'off'` or `00`) count as off. any other value either runs the
 // statement or is rejected by postgres, so it counts as on.
-fn has_analyze_option(options: Option<&[UtilityOption]>) -> bool {
+pub(crate) fn has_analyze_option(options: Option<&[UtilityOption]>) -> bool {
   options
     .unwrap_or_default()
     .iter()
@@ -771,5 +777,33 @@ mod tests {
       get_display_statement_for_execution_type(&root_statement),
       Statement::Explain { statement, .. } if matches!(*statement, Statement::Update { .. })
     ));
+  }
+
+  #[test]
+  fn table_definition_preview_sql_matches_driver() {
+    let postgres = PostgresDriver::new().preview_table_definition_query("public", "users");
+    assert!(postgres.contains("CREATE TABLE"));
+    assert!(postgres.contains("pg_class"));
+    assert!(postgres.contains("pg_get_constraintdef"));
+
+    let sqlite = SqliteDriver::new().preview_table_definition_query("", "users");
+    assert!(sqlite.contains("sqlite_master"));
+    assert!(sqlite.contains("definition"));
+
+    let mysql = MySqlDriver::new().preview_table_definition_query("app", "users");
+    assert!(mysql.to_ascii_lowercase().contains("show create table"));
+    assert!(mysql.contains("`app`.`users`"));
+
+    #[cfg(feature = "duckdb")]
+    {
+      let duckdb = DuckDbDriver::new().preview_table_definition_query("main", "users");
+      assert!(duckdb.contains("duckdb_tables"));
+    }
+
+    #[cfg(feature = "oracle")]
+    {
+      let oracle = OracleDriver::new().preview_table_definition_query("HR", "EMP");
+      assert!(oracle.to_ascii_lowercase().contains("dbms_metadata.get_ddl"));
+    }
   }
 }
