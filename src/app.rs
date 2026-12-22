@@ -1777,6 +1777,8 @@ mod tests {
     assert!(!abort.contains("Abort") || abort.matches("Abort").count() == 1);
     let results = footer_help_text(&config, Focus::Data, false, "", Some("Results"));
     assert!(results.contains("Output"));
+    assert!(results.contains("P Export"));
+    assert!(!results.contains("JSON"));
     let output = footer_help_text(&config, Focus::Data, false, "", Some("Output"));
     assert!(output.contains("Results"));
     assert!(output.contains("Clear"));

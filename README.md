@@ -631,7 +631,7 @@ Vim keybindings in rainfrog can be found at [vim.rs](./src/vim.rs).
 | keybinding                | description                    |
 | ------------------------- | ------------------------------ |
 | `F`                       | maximize results with menu/tabs at minimum size; press again to restore the previous layout |
-| `P`                       | export results to csv          |
+| `P`                       | export selected grid as CSV or JSON (`h` toggles headers) |
 | `o`                       | show the execution Output log  |
 | `r`                       | show the results grid          |
 | `[`                       | previous result tab            |
@@ -660,9 +660,14 @@ Vim keybindings in rainfrog can be found at [vim.rs](./src/vim.rs).
 <!-- TOC --><a name="exports"></a>
 ## exports
 
-query results can be exported to csv. exporting is a blocking action, 
-so be careful about exporting too many rows at once, as it will freeze 
-the application.
+`P` on a result grid opens Export: CSV or JSON of the selected tab.
+headers are on by default; press `h` in the chooser to skip them.
+JSON with headers is an array of objects; without headers it is an
+array of arrays. `y` / `Y` still copy the selection / whole grid to
+the clipboard (aligned table, not CSV/JSON).
+
+exporting 10,000 or more rows still confirms first because the write is
+blocking and can freeze the application. smaller grids write immediately.
 
 the file will be saved in your downloads directory, which is one of the 
 following depending on your os, as determined by
