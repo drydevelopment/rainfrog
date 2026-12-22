@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 #[cfg(feature = "arboard")]
 use arboard::Clipboard;
 use color_eyre::eyre::{Result, eyre};
@@ -16,19 +18,20 @@ use tokio::sync::mpsc::{self};
 use unicode_width::UnicodeWidthStr;
 
 use crate::{
-  action::{Action, ExportFormat, MenuItemKind, MenuPreview},
+  action::{Action, ExplainWrapMode, MenuItemKind, MenuPreview, MenuTarget},
   cli::{Cli, Driver, connection_cli},
   completion::{CompletionCoordinator, CompletionDatabaseEvent},
   components::{
     Component, ComponentImpls,
     data::{Data, DataComponent},
-    editor::Editor,
+    editor::{Editor, EditorComponent},
     favorites::{FavoriteEntries, Favorites},
     history::History,
     menu::{Menu, MenuComponent},
   },
   config::{Config, ConnectionString, KeyBindings},
   database::{self, Database, DbTaskResult, ExecutionType, Rows},
+  explain::{ExplainWrap, wrap_explain},
   external_editor,
   focus::Focus,
   formatter,
@@ -36,8 +39,9 @@ use crate::{
   popups::{
     PopUp, PopUpPayload, confirm_bypass::ConfirmBypass, confirm_export::ConfirmExport,
     confirm_query::ConfirmQuery, confirm_script::ConfirmScript, confirm_tx::ConfirmTx,
-    confirm_yank::ConfirmYank, execute_chooser::ExecuteChooser, exporting::Exporting, help::Help,
-    name_favorite::NameFavorite, password::PasswordPrompt,
+    confirm_yank::ConfirmYank, consoles::ConsoleChooser, execute_chooser::ExecuteChooser,
+    export_chooser::ExportChooser, exporting::Exporting, help::Help, name_favorite::NameFavorite,
+    parameters::Parameters, password::PasswordPrompt, rename_console::RenameConsole,
   },
   tui,
   ui::center,
@@ -179,7 +183,7 @@ pub struct AppState {
 
 pub struct Components<'a> {
   pub menu: Box<dyn MenuComponent<'a>>,
-  pub editor: Box<dyn Component>,
+  pub editor: Box<dyn EditorComponent>,
   pub history: Box<dyn Component>,
   pub data: Box<dyn DataComponent<'a>>,
   pub favorites: Box<dyn Component>,
@@ -205,6 +209,7 @@ pub struct App {
   last_submitted_sql: String,
   help_open: bool,
   script_added_result_tab: bool,
+  last_parameter_values: HashMap<String, String>,
 }
 
 pub(crate) fn format_footer_key_hint(hint: &str) -> String {
@@ -405,7 +410,7 @@ fn footer_help_parts(
       Focus::Menu => {
         actions.push(FooterAction {
           keys: "ENTER".to_owned(),
-          label: "Preview  / Search  R Reload".to_owned(),
+          label: "Preview  / Search  D DDL  R Reload".to_owned(),
         });
         if let Some(hint) = footer_action(config, focus, &Action::FocusConnections, "Connections") {
           actions.push(hint);
@@ -574,6 +579,7 @@ impl App {
       last_submitted_sql: String::new(),
       help_open: false,
       script_added_result_tab: false,
+      last_parameter_values: HashMap::new(),
     })
   }
 
@@ -667,6 +673,16 @@ impl App {
     }
   }
 
+  fn log_explain_unsupported(&mut self, sql: &str, reason: &str) {
+    self.state.execution_log.push(ExecutionLogLine::Entry(ExecutionLogEntry {
+      timestamp: chrono::Local::now(),
+      sql_preview: crate::sql_script::preview_sql(sql, 80),
+      status: LogStatus::Error(reason.to_owned()),
+      rows: None,
+      duration: chrono::Duration::zero(),
+    }));
+  }
+
   fn append_log_entry(&mut self, sql: &str, results: &color_eyre::eyre::Result<database::Rows>) {
     let (status, rows) = match results {
       Ok(rows) => {
@@ -683,6 +699,14 @@ impl App {
       rows,
       duration: self.log_duration(),
     }));
+  }
+
+  fn log_console_cap(&mut self, action_tx: &mpsc::UnboundedSender<Action>) {
+    self
+      .state
+      .execution_log
+      .push(ExecutionLogLine::Separator(crate::components::editor::CONSOLE_CAP_MESSAGE.to_owned()));
+    let _ = action_tx.send(Action::ShowDataOutput);
   }
 
   fn set_focus(&mut self, focus: Focus) {
@@ -1024,8 +1048,8 @@ impl App {
                   action_tx.send(Action::Query(vec![query], true, true))?;
                   self.set_focus(Focus::Editor);
                 },
-                Some(PopUpPayload::SubmitQuery { query, bypass, buffer }) => {
-                  if buffer {
+                Some(PopUpPayload::SubmitQuery { query, bypass, buffer, wrap }) => {
+                  if buffer && wrap.is_none() {
                     let dialect = database::get_dialect(self.state.driver);
                     let statements = match crate::sql_script::split_script(&query, dialect.as_ref())
                     {
@@ -1034,9 +1058,44 @@ impl App {
                       },
                       _ => vec![query],
                     };
+                    action_tx.send(crate::parameters::action_for_script(
+                      statements,
+                      bypass,
+                      self.state.driver,
+                    ))?;
+                    self.set_focus(Focus::Editor);
+                  } else {
+                    match wrap {
+                      None => {
+                        action_tx.send(crate::parameters::action_for_single_query(
+                          vec![query],
+                          bypass,
+                          self.state.driver,
+                        ))?;
+                      },
+                      Some(mode) => match wrap_explain(
+                        &query,
+                        self.state.driver,
+                        matches!(mode, ExplainWrapMode::Analyze),
+                      ) {
+                        ExplainWrap::Sql(sql) => {
+                          action_tx.send(Action::Query(vec![sql], false, bypass))?;
+                        },
+                        ExplainWrap::Unsupported(reason) => {
+                          self.log_explain_unsupported(&query, reason);
+                          action_tx.send(Action::ShowDataOutput)?;
+                        },
+                      },
+                    }
+                    self.set_focus(Focus::Editor);
+                  }
+                },
+                Some(PopUpPayload::SubmitParameters { statements, values, bypass, script }) => {
+                  self.last_parameter_values.extend(values);
+                  if script {
                     action_tx.send(Action::QueryScript { statements, confirmed: false, bypass })?;
                   } else {
-                    action_tx.send(Action::Query(vec![query], false, bypass))?;
+                    action_tx.send(Action::Query(statements, false, bypass))?;
                   }
                   self.set_focus(Focus::Editor);
                 },
@@ -1044,9 +1103,17 @@ impl App {
                   action_tx.send(Action::QueryScript { statements, confirmed: true, bypass })?;
                   self.set_focus(Focus::Editor);
                 },
-                Some(PopUpPayload::ConfirmExport(confirmed)) => {
+                Some(PopUpPayload::ChooseExport { format, row_count, headers }) => {
+                  if crate::export::export_needs_confirm(row_count) {
+                    self.set_popup(Box::new(ConfirmExport::new(row_count, format, headers)));
+                  } else {
+                    action_tx.send(Action::ExportData(format, headers))?;
+                    self.set_popup(Box::new(Exporting::new()));
+                  }
+                },
+                Some(PopUpPayload::ConfirmExport { confirmed, format, headers }) => {
                   if confirmed {
-                    action_tx.send(Action::ExportData(ExportFormat::CSV))?;
+                    action_tx.send(Action::ExportData(format, headers))?;
                     self.set_popup(Box::new(Exporting::new()));
                   } else {
                     self.set_focus(Focus::Data);
@@ -1087,6 +1154,28 @@ impl App {
                 Some(PopUpPayload::NamedFavorite(name, query_lines)) => {
                   self.state.favorites.add_entry(name, query_lines);
                   self.set_focus(Focus::Editor);
+                },
+                Some(PopUpPayload::SelectConsole(index)) => {
+                  action_tx.send(Action::SelectConsole(index))?;
+                  self.set_focus(Focus::Editor);
+                },
+                Some(PopUpPayload::NewConsole) => {
+                  action_tx.send(Action::NewConsole)?;
+                  self.set_focus(Focus::Editor);
+                },
+                Some(PopUpPayload::CloseConsole(index)) => {
+                  action_tx.send(Action::CloseConsole(index))?;
+                  self.set_focus(Focus::Editor);
+                },
+                Some(PopUpPayload::RenameConsole { index, current_name, names }) => {
+                  self.set_popup(Box::new(RenameConsole::new(index, current_name, names)));
+                },
+                Some(PopUpPayload::RenamedConsole { index, name }) => {
+                  action_tx.send(Action::RenameConsole { index, name })?;
+                  self.set_focus(Focus::Editor);
+                },
+                Some(PopUpPayload::ConsoleCapReached) => {
+                  self.log_console_cap(&action_tx);
                 },
                 Some(PopUpPayload::CommitTx) => {
                   let response = database.commit_tx().await?;
@@ -1279,8 +1368,27 @@ impl App {
               },
             }
           },
-          Action::ShowExecuteChooser { options, bypass } => {
-            self.set_popup(Box::new(ExecuteChooser::new(options.clone(), *bypass)));
+          Action::ConsoleCapReached => {
+            self.log_console_cap(&action_tx);
+          },
+          Action::ShowExecuteChooser { options, bypass, wrap } => {
+            self.set_popup(Box::new(ExecuteChooser::new(options.clone(), *bypass, *wrap)));
+          },
+          Action::ExplainUnsupported { sql, reason } => {
+            self.log_explain_unsupported(sql, reason);
+            action_tx.send(Action::ShowDataOutput)?;
+          },
+          Action::ShowParameters { sql, bypass, script } => {
+            self.set_popup(Box::new(Parameters::new(
+              sql.clone(),
+              self.state.driver,
+              *bypass,
+              *script,
+              &self.last_parameter_values,
+            )));
+          },
+          Action::OpenConsoleChooser { names, selected } => {
+            self.set_popup(Box::new(ConsoleChooser::new(names.clone(), *selected)));
           },
           Action::Help => {
             if self.help_open {
@@ -1302,6 +1410,7 @@ impl App {
               break 'script_action;
             }
             self.add_to_history(statements.clone());
+            action_tx.send(Action::RecordConsoleLastRun(statements.join("\n")))?;
             if *bypass && !confirmed {
               self.set_popup(Box::new(ConfirmScript::new(
                 statements.clone(),
@@ -1353,6 +1462,7 @@ impl App {
               break 'query_action;
             }
             self.last_submitted_sql = query_string.clone();
+            action_tx.send(Action::RecordConsoleLastRun(query_string.clone()))?;
             self.add_to_history(query_lines.clone());
             if *bypass && !confirmed {
               log::warn!("Bypassing parser");
@@ -1408,44 +1518,26 @@ impl App {
             },
           },
           Action::MenuPreview(preview_type, target) => {
-            let preview_query = match preview_type {
-              MenuPreview::Rows => match target.kind {
-                MenuItemKind::Function => {
-                  "select 'Row preview is not available for functions' as message".to_owned()
-                },
-                _ => database.preview_rows_query(target.schema.as_str(), target.name.as_str()),
+            let preview_query = menu_preview_sql(database.as_ref(), preview_type, target);
+            for next in menu_preview_actions(preview_query) {
+              action_tx.send(next)?;
+            }
+          },
+          Action::NavigateToObject => {
+            match self.components.editor.object_at_cursor(self.state.driver) {
+              Some(object) if self.components.menu.select_object(&object) => {
+                self.set_focus(Focus::Menu);
               },
-              MenuPreview::Columns => {
-                database.preview_columns_query(target.schema.as_str(), target.name.as_str())
+              Some(object) => {
+                self.set_data_state(
+                  Some(Err(eyre!("No schema object named '{}'.", object.display()))),
+                  None,
+                );
               },
-              MenuPreview::Constraints => {
-                database.preview_constraints_query(target.schema.as_str(), target.name.as_str())
+              None => {
+                self.set_data_state(Some(Err(eyre!("No schema object under the caret."))), None);
               },
-              MenuPreview::Indexes => {
-                database.preview_indexes_query(target.schema.as_str(), target.name.as_str())
-              },
-              MenuPreview::Policies => {
-                database.preview_policies_query(target.schema.as_str(), target.name.as_str())
-              },
-              MenuPreview::Definition => match target.kind {
-                MenuItemKind::View { materialized } => database.preview_view_definition_query(
-                  target.schema.as_str(),
-                  target.name.as_str(),
-                  materialized,
-                ),
-                MenuItemKind::Function => database
-                  .preview_function_definition_query(target.schema.as_str(), target.name.as_str()),
-                MenuItemKind::Table => {
-                  "select 'Definition preview is only available for views' as message".to_owned()
-                },
-              },
-            };
-            action_tx.send(Action::QueryToEditor(
-              preview_query.clone().split('\n').map(|s| s.trim().to_string()).collect(),
-            ))?;
-            action_tx.send(Action::FocusEditor)?;
-            action_tx.send(Action::FocusMenu)?;
-            action_tx.send(Action::Query(vec![preview_query.clone()], false, false))?;
+            }
           },
 
           Action::RequestSaveFavorite(query_lines) => {
@@ -1477,7 +1569,7 @@ impl App {
             self.last_focused_component();
           },
           Action::RequestExportData(row_count) => {
-            self.set_popup(Box::new(ConfirmExport::new(*row_count)));
+            self.set_popup(Box::new(ExportChooser::new(*row_count)));
           },
           Action::ExportDataFinished => {
             self.set_focus(Focus::Data);
@@ -1680,6 +1772,52 @@ impl App {
   }
 }
 
+fn menu_preview_sql(
+  database: &dyn Database,
+  preview_type: &MenuPreview,
+  target: &MenuTarget,
+) -> String {
+  match preview_type {
+    MenuPreview::Rows => match target.kind {
+      MenuItemKind::Function => {
+        "select 'Row preview is not available for functions' as message".to_owned()
+      },
+      _ => database.preview_rows_query(target.schema.as_str(), target.name.as_str()),
+    },
+    MenuPreview::Columns => {
+      database.preview_columns_query(target.schema.as_str(), target.name.as_str())
+    },
+    MenuPreview::Constraints => {
+      database.preview_constraints_query(target.schema.as_str(), target.name.as_str())
+    },
+    MenuPreview::Indexes => {
+      database.preview_indexes_query(target.schema.as_str(), target.name.as_str())
+    },
+    MenuPreview::Policies => {
+      database.preview_policies_query(target.schema.as_str(), target.name.as_str())
+    },
+    MenuPreview::Definition => match target.kind {
+      MenuItemKind::View { materialized } => database.preview_view_definition_query(
+        target.schema.as_str(),
+        target.name.as_str(),
+        materialized,
+      ),
+      MenuItemKind::Function => {
+        database.preview_function_definition_query(target.schema.as_str(), target.name.as_str())
+      },
+      MenuItemKind::Table => {
+        database.preview_table_definition_query(target.schema.as_str(), target.name.as_str())
+      },
+    },
+  }
+}
+
+/// Schema inspect runs into Results and stays on the menu. It must not replace
+/// the query editor (`QueryToEditor` / `FocusEditor`).
+fn menu_preview_actions(sql: String) -> Vec<Action> {
+  vec![Action::FocusMenu, Action::Query(vec![sql], false, false)]
+}
+
 #[cfg(test)]
 mod tests {
   use pretty_assertions::assert_eq;
@@ -1717,7 +1855,24 @@ mod tests {
       last_submitted_sql: String::new(),
       help_open: false,
       script_added_result_tab: false,
+      last_parameter_values: HashMap::new(),
     }
+  }
+
+  #[test]
+  fn menu_preview_does_not_replace_the_query_editor() {
+    let target =
+      MenuTarget { schema: "public".into(), name: "users".into(), kind: MenuItemKind::Table };
+    let sql = menu_preview_sql(&database::PostgresDriver::new(), &MenuPreview::Rows, &target);
+    let actions = menu_preview_actions(sql.clone());
+    assert!(actions.iter().all(|action| !matches!(action, Action::QueryToEditor(_))));
+    assert!(!actions.iter().any(|action| matches!(action, Action::FocusEditor)));
+    assert_eq!(actions, vec![Action::FocusMenu, Action::Query(vec![sql], false, false)]);
+
+    let definition =
+      menu_preview_sql(&database::PostgresDriver::new(), &MenuPreview::Definition, &target);
+    assert!(definition.to_ascii_lowercase().contains("create table"));
+    assert!(!definition.contains("only available for views"));
   }
 
   #[test]
@@ -1920,7 +2075,14 @@ mod tests {
     assert!(text.contains("F6"));
     assert!(!text.contains("ALT + E"));
     assert!(text.contains("Buffer"));
+    assert!(!text.contains("F10"));
     assert!(text.contains("Help"));
+    assert!(!text.contains("F3"));
+    let menu = footer_help_text(&config, Focus::Menu, false, "", None);
+    assert!(menu.contains("Preview"));
+    assert!(menu.contains("DDL"));
+    assert!(menu.contains("ENTER"));
+    assert!(!menu.contains("F3"));
     let abort = footer_help_text(&config, Focus::Editor, true, "", Some("NORMAL"));
     assert!(abort.contains("Abort"));
     assert!(!abort.contains("Abort") || abort.matches("Abort").count() == 1);
@@ -1930,9 +2092,18 @@ mod tests {
     assert!(menu.contains("Connections"));
     let results = footer_help_text(&config, Focus::Data, false, "", Some("Results"));
     assert!(results.contains("Output"));
+    assert!(results.contains("P Export"));
+    assert!(!results.contains("JSON"));
     let output = footer_help_text(&config, Focus::Data, false, "", Some("Output"));
     assert!(output.contains("Results"));
     assert!(output.contains("Clear"));
+  }
+
+  #[test]
+  fn export_skips_hang_confirm_under_ten_thousand_rows() {
+    assert!(!crate::export::export_needs_confirm(1));
+    assert!(!crate::export::export_needs_confirm(9_999));
+    assert!(crate::export::export_needs_confirm(10_000));
   }
 
   #[test]

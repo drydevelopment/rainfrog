@@ -9,6 +9,7 @@ use super::{Component, Frame, is_printable_key};
 use crate::{
   action::{Action, MenuItemKind, MenuPreview, MenuTarget},
   app::{AppState, format_footer_key_hint},
+  completion::ObjectRef,
   config::Config,
   database::Rows,
   focus::Focus,
@@ -61,6 +62,7 @@ pub trait SettableTableList<'a> {
 pub trait MenuComponent<'a>: Component + SettableTableList<'a> {
   fn focus_connections(&mut self, current: Option<&str>);
   fn connections_focused(&self) -> bool;
+  fn select_object(&mut self, object: &ObjectRef) -> bool;
 }
 
 #[derive(Debug, Clone)]
@@ -465,6 +467,105 @@ impl Menu {
     Ok(())
   }
 
+  pub fn select_object(&mut self, object: &ObjectRef) -> bool {
+    if self.loading || self.table_map.is_empty() {
+      return false;
+    }
+
+    if let Some(schema) = object.schema.as_deref() {
+      if let Some(index) = self.find_schema_index(schema, object.schema_quoted) {
+        if self.select_in_schema(index, object) {
+          return true;
+        }
+        self.focus_schema(index);
+        return true;
+      }
+      return false;
+    }
+
+    let current = self.schema_index.min(self.table_map.len().saturating_sub(1));
+    if self.select_in_schema(current, object) {
+      return true;
+    }
+    for index in 0..self.table_map.len() {
+      if index != current && self.select_in_schema(index, object) {
+        return true;
+      }
+    }
+    if let Some(index) = self.find_schema_index(&object.name, object.name_quoted) {
+      self.focus_schema(index);
+      return true;
+    }
+    false
+  }
+
+  fn find_schema_index(&self, name: &str, quoted: bool) -> Option<usize> {
+    self.table_map.keys().position(|schema| names_eq(schema, name, quoted))
+  }
+
+  fn select_in_schema(&mut self, schema_index: usize, object: &ObjectRef) -> bool {
+    let Some((_, items)) = self.table_map.get_index(schema_index) else {
+      return false;
+    };
+    let needle = object.name.as_str();
+    let quoted = object.name_quoted;
+    let found = items.tables.iter().any(|name| names_eq(name, needle, quoted))
+      || items.views.iter().any(|view| names_eq(&view.name, needle, quoted))
+      || items.functions.iter().any(|name| function_matches(name, needle, quoted));
+    if !found {
+      return false;
+    }
+    self.schema_index = schema_index;
+    self.menu_focus = MenuFocus::Tables;
+    if self.search.as_ref().is_some_and(|search| {
+      !needle.to_lowercase().contains(search.to_lowercase().trim())
+        && !self.function_visible_with_filter(needle, quoted, search)
+    }) {
+      self.search = None;
+      self.search_focused = false;
+    }
+    let entries = self.filtered_entries();
+    let selected = entries.iter().position(|entry| match entry {
+      MenuEntry::Item(item) => match item.kind {
+        MenuItemKind::Function => function_matches(&item.name, needle, quoted),
+        _ => names_eq(&item.name, needle, quoted),
+      },
+      MenuEntry::Header(_) => false,
+    });
+    self.list_state = ListState::default().with_selected(selected);
+    true
+  }
+
+  fn function_visible_with_filter(&self, needle: &str, quoted: bool, search: &str) -> bool {
+    let Some((_, items)) = self.table_map.get_index(self.schema_index) else {
+      return false;
+    };
+    items.functions.iter().any(|name| {
+      function_matches(name, needle, quoted)
+        && name.to_lowercase().contains(search.to_lowercase().trim())
+    })
+  }
+
+  fn focus_schema(&mut self, schema_index: usize) {
+    self.schema_index = schema_index;
+    if self.table_map.len() > 1 {
+      self.menu_focus = MenuFocus::Schema;
+      self.list_state = ListState::default();
+    }
+  }
+
+  fn send_preview(&self, preview: MenuPreview) -> Result<()> {
+    if let Some(item) = self.selected_item()
+      && let Some((schema, _)) = self.table_map.get_index(self.schema_index)
+    {
+      self.command_tx.as_ref().unwrap().send(Action::MenuPreview(
+        preview,
+        MenuTarget { schema: schema.clone(), name: item.name.clone(), kind: item.kind.clone() },
+      ))?;
+    }
+    Ok(())
+  }
+
   fn select_connection_at(&mut self, index: usize, app_state: &AppState) -> Result<()> {
     let names = self.connection_names();
     let Some(name) = names.get(index) else {
@@ -539,6 +640,15 @@ impl SettableTableList<'_> for Menu {
   }
 }
 
+fn names_eq(candidate: &str, needle: &str, quoted: bool) -> bool {
+  if quoted { candidate == needle } else { candidate.eq_ignore_ascii_case(needle) }
+}
+
+fn function_matches(menu_name: &str, needle: &str, quoted: bool) -> bool {
+  names_eq(menu_name, needle, quoted)
+    || menu_name.split_once('(').is_some_and(|(head, _)| names_eq(head.trim_end(), needle, quoted))
+}
+
 impl Default for Menu {
   fn default() -> Self {
     Self::new()
@@ -560,6 +670,10 @@ impl MenuComponent<'_> for Menu {
 
   fn connections_focused(&self) -> bool {
     self.menu_focus == MenuFocus::Connections
+  }
+
+  fn select_object(&mut self, object: &ObjectRef) -> bool {
+    Menu::select_object(self, object)
   }
 }
 
@@ -647,10 +761,10 @@ impl Component for Menu {
             KeyCode::Char('G') => self.scroll_bottom(),
             KeyCode::Char('R') => self.command_tx.as_ref().unwrap().send(Action::LoadMenu)?,
             KeyCode::Char('y') => self.copy_focused_name()?,
+            KeyCode::Char('d') => self.send_preview(MenuPreview::Definition)?,
             KeyCode::Char('1') | KeyCode::Char('2') | KeyCode::Char('3') | KeyCode::Char('4') => {
               if self.menu_focus == MenuFocus::Tables
                 && let Some(item) = self.selected_item()
-                && let Some((schema, _)) = self.table_map.get_index(self.schema_index)
               {
                 let preview = match (key.code, item.kind.clone()) {
                   (KeyCode::Char('1'), MenuItemKind::Table)
@@ -662,14 +776,7 @@ impl Component for Menu {
                   _ => None,
                 };
                 if let Some(preview) = preview {
-                  self.command_tx.as_ref().unwrap().send(Action::MenuPreview(
-                    preview,
-                    MenuTarget {
-                      schema: schema.clone(),
-                      name: item.name.clone(),
-                      kind: item.kind.clone(),
-                    },
-                  ))?;
+                  self.send_preview(preview)?;
                 }
               }
             },
@@ -686,17 +793,12 @@ impl Component for Menu {
           }
         } else if self.menu_focus == MenuFocus::Schema {
           self.focus_right();
-        } else if let Some(item) = self.selected_item()
-          && let Some((schema, _)) = self.table_map.get_index(self.schema_index)
-        {
-          let preview = match item.kind.clone() {
+        } else if let Some(item) = self.selected_item() {
+          let preview = match item.kind {
             MenuItemKind::Function => MenuPreview::Definition,
             _ => MenuPreview::Rows,
           };
-          self.command_tx.as_ref().unwrap().send(Action::MenuPreview(
-            preview,
-            MenuTarget { schema: schema.clone(), name: item.name.clone(), kind: item.kind.clone() },
-          ))?;
+          self.send_preview(preview)?;
         }
       },
       KeyCode::Esc => self.reset_search(),
@@ -848,6 +950,11 @@ impl Component for Menu {
                         " ├[ENTER] Rows"
                       }),
                       Line::from(if app_state.query_task_running {
+                        " ├[...] DDL"
+                      } else {
+                        " ├[d] DDL"
+                      }),
+                      Line::from(if app_state.query_task_running {
                         " ├[...] Columns"
                       } else {
                         " ├[1] Columns"
@@ -987,7 +1094,7 @@ mod tests {
       rows: vec![vec!["public".into(), "users".into(), "table".into()]],
       rows_affected: None,
     })));
-    let backend = ratatui::backend::TestBackend::new(40, 16);
+    let backend = ratatui::backend::TestBackend::new(40, 18);
     let mut terminal = ratatui::Terminal::new(backend).unwrap();
     terminal
       .draw(|frame| {
@@ -997,6 +1104,7 @@ mod tests {
     let rendered: String =
       terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect();
     assert!(rendered.contains("Rows"));
+    assert!(rendered.contains("DDL"));
     assert!(rendered.contains("RLS Policies"));
   }
 
@@ -1179,6 +1287,92 @@ mod tests {
     menu
   }
 
+  fn menu_with_public_users() -> (Menu, tokio::sync::mpsc::UnboundedReceiver<Action>) {
+    let mut menu = Menu::new();
+    menu.set_table_list(Some(Ok(Rows {
+      headers: Vec::new(),
+      rows: vec![vec!["public".into(), "users".into(), "table".into()]],
+      rows_affected: None,
+    })));
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    menu.register_action_handler(tx).unwrap();
+    (menu, rx)
+  }
+
+  fn users_definition() -> Action {
+    Action::MenuPreview(
+      MenuPreview::Definition,
+      MenuTarget { schema: "public".into(), name: "users".into(), kind: MenuItemKind::Table },
+    )
+  }
+
+  #[test]
+  fn d_previews_table_definition() {
+    let (mut menu, mut rx) = menu_with_public_users();
+    menu
+      .handle_key_events(
+        KeyEvent::new(KeyCode::Char('d'), crossterm::event::KeyModifiers::NONE),
+        &app_state_with_focus(Focus::Menu),
+      )
+      .unwrap();
+    assert_eq!(rx.try_recv().unwrap(), users_definition());
+  }
+
+  #[test]
+  fn d_previews_view_definition() {
+    let mut menu = Menu::new();
+    menu.set_table_list(Some(Ok(Rows {
+      headers: Vec::new(),
+      rows: vec![vec!["public".into(), "active_users".into(), "view".into()]],
+      rows_affected: None,
+    })));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    menu.register_action_handler(tx).unwrap();
+    menu
+      .handle_key_events(
+        KeyEvent::new(KeyCode::Char('d'), crossterm::event::KeyModifiers::NONE),
+        &app_state_with_focus(Focus::Menu),
+      )
+      .unwrap();
+    assert_eq!(
+      rx.try_recv().unwrap(),
+      Action::MenuPreview(
+        MenuPreview::Definition,
+        MenuTarget {
+          schema: "public".into(),
+          name: "active_users".into(),
+          kind: MenuItemKind::View { materialized: false },
+        },
+      )
+    );
+  }
+
+  #[test]
+  fn d_while_searching_does_not_preview() {
+    let (mut menu, mut rx) = menu_with_public_users();
+    let focus = app_state_with_focus(Focus::Menu);
+    menu
+      .handle_key_events(
+        KeyEvent::new(KeyCode::Char('/'), crossterm::event::KeyModifiers::NONE),
+        &focus,
+      )
+      .unwrap();
+    menu
+      .handle_key_events(
+        KeyEvent::new(KeyCode::Char('d'), crossterm::event::KeyModifiers::NONE),
+        &focus,
+      )
+      .unwrap();
+    assert!(rx.try_recv().is_err());
+    assert_eq!(menu.search.as_deref(), Some("d"));
+  }
+
+  fn catalog_menu(rows: Vec<Vec<String>>) -> Menu {
+    let mut menu = Menu::new();
+    menu.set_table_list(Some(Ok(Rows { headers: Vec::new(), rows, rows_affected: None })));
+    menu
+  }
+
   fn menu_state(connection_name: Option<&str>) -> AppState {
     let mut state = app_state_with_focus(Focus::Menu);
     state.connection_name = connection_name.map(str::to_owned);
@@ -1315,5 +1509,64 @@ mod tests {
       )
       .unwrap();
     assert!(rx.try_recv().is_err());
+  }
+
+  fn object(schema: Option<&str>, name: &str) -> ObjectRef {
+    ObjectRef {
+      schema: schema.map(str::to_owned),
+      name: name.to_owned(),
+      schema_quoted: false,
+      name_quoted: false,
+    }
+  }
+
+  #[test]
+  fn select_object_selects_qualified_table() {
+    let mut menu = catalog_menu(vec![
+      vec!["public".into(), "users".into(), "table".into()],
+      vec!["other".into(), "orders".into(), "table".into()],
+    ]);
+    assert!(menu.select_object(&object(Some("public"), "users")));
+    assert_eq!(menu.schema_index, 0);
+    assert_eq!(menu.menu_focus, MenuFocus::Tables);
+    assert_eq!(menu.selected_item().map(|item| item.name), Some("users".into()));
+  }
+
+  #[test]
+  fn select_object_prefers_the_current_schema_when_unqualified() {
+    let mut menu = catalog_menu(vec![
+      vec!["public".into(), "users".into(), "table".into()],
+      vec!["other".into(), "users".into(), "table".into()],
+    ]);
+    menu.schema_index = 1;
+    assert!(menu.select_object(&object(None, "users")));
+    assert_eq!(menu.schema_index, 1);
+    assert_eq!(menu.selected_item().map(|item| item.name), Some("users".into()));
+  }
+
+  #[test]
+  fn select_object_matches_function_name_before_paren() {
+    let mut menu = catalog_menu(vec![vec!["public".into(), "foo(int)".into(), "function".into()]]);
+    assert!(menu.select_object(&object(None, "foo")));
+    assert_eq!(menu.selected_item().map(|item| item.name), Some("foo(int)".into()));
+  }
+
+  #[test]
+  fn select_object_clears_search_when_it_would_hide_the_hit() {
+    let mut menu = catalog_menu(vec![
+      vec!["public".into(), "users".into(), "table".into()],
+      vec!["public".into(), "orders".into(), "table".into()],
+    ]);
+    menu.search = Some("ord".into());
+    assert!(menu.select_object(&object(None, "users")));
+    assert!(menu.search.is_none());
+    assert_eq!(menu.selected_item().map(|item| item.name), Some("users".into()));
+  }
+
+  #[test]
+  fn select_object_miss_returns_false() {
+    let mut menu = catalog_menu(vec![vec!["public".into(), "users".into(), "table".into()]]);
+    assert!(!menu.select_object(&object(None, "nope")));
+    assert_eq!(menu.selected_item().map(|item| item.name), Some("users".into()));
   }
 }
