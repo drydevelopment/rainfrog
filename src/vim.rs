@@ -3080,6 +3080,18 @@ mod tests {
   }
 
   #[test]
+  fn hash_stays_unbound() {
+    let mut vim = Vim::new(Mode::Normal);
+    let mut textarea = TextArea::from(["user_id user_id"]);
+    apply(&mut vim, &mut textarea, '*');
+    assert_eq!(textarea.cursor(), (0, 8));
+    apply(&mut vim, &mut textarea, '#');
+    assert_eq!(vim.mode, Mode::Normal);
+    assert_eq!(textarea.cursor(), (0, 8));
+    assert_eq!(textarea.lines(), &["user_id user_id"]);
+  }
+
+  #[test]
   fn star_on_non_ident_is_a_noop() {
     let mut vim = Vim::new(Mode::Normal);
     let mut textarea = TextArea::from(["user_id, user"]);

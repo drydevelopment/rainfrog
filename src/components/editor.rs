@@ -1377,9 +1377,15 @@ mod tests {
   fn wrap_safe_search_overlay_paints_matches_and_keeps_keyword_magenta() {
     let app_state = app_state_with_focus(Focus::Editor);
     let mut editor = Editor::new();
-    editor.textarea = TextArea::from([
-      "select constraint_name, * from information_schema.table_constraints where table_schema = 'public' and table_name = 'users'",
-    ]);
+    editor
+      .update(
+        Action::QueryToEditor(vec![
+          "select constraint_name, * from information_schema.table_constraints where table_schema = 'public' and table_name = 'users'".into(),
+        ]),
+        &app_state,
+      )
+      .unwrap();
+    assert_eq!(editor.textarea.wrap_mode(), WrapMode::WordOrGlyph);
     for c in "/constraint".chars() {
       editor.transition_vim_state(char_input(c), &app_state).unwrap();
     }
