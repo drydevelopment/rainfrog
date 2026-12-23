@@ -126,6 +126,8 @@ cargo binstall rainfrog
 brew install rainfrog
 ```
 
+Homebrew `rainfrog` is [upstream](https://github.com/achristmascarl/rainfrog). This fork: `cargo install --git https://github.com/drydevelopment/rainfrog.git --tag <tag> --locked`, or a local build. See [docs/fork-releases.md](./docs/fork-releases.md). `rainfrog --version` prints the binary path.
+
 <!-- TOC --><a name="arch-linux"></a>
 ### arch linux
 
@@ -354,6 +356,12 @@ export RAINFROG_CONFIG=~/.config/rainfrog
 > this should be the path to the directory that the config file is in,
 > NOT the path to the actual file
 
+When `RAINFROG_CONFIG` is unset, rainfrog prefers `~/.config/rainfrog` if
+`rainfrog_config.toml` already exists there; otherwise it uses the platform
+directory in the table (`~/Library/Application Support/dev.rainfrog.rainfrog`
+on macOS). Files are not copied between the two. `rainfrog --version` prints
+the resolved config dir and `Binary:` path.
+
 <!-- TOC --><a name="settings"></a>
 ### settings
 
@@ -455,6 +463,13 @@ and Output reset, and Query stays. Passwords come from the keychain; a miss
 opens a hidden Password overlay (optional save). F4 jumps to Connections. Zero
 `[db]` entries hide the band. `--reenter-password` stays CLI-only.
 
+From Schema Connections, `n` adds a structured profile, `e` edits it, and `t`
+tests it without switching. Enter still switches. The Connection form writes
+only `[db]` (host, driver, port, database, username, default). Raw
+`connection_string` rows, SQLite, DuckDB, and the rest of the file stay
+`rainfrog edit`. F4 with no named connections opens New Connection. On Edit,
+Shift+`D` from Driver or Default deletes (Menu `d` is still DDL).
+
 <!-- TOC --><a name="keybindings"></a>
 ### keybindings
 
@@ -529,6 +544,9 @@ characters.
 | `Enter` with selected schema | focus on tables                   |
 | `Enter` with selected table  | preview 100 rows in Results (does not replace the query) |
 | `Enter` with selected connection | switch to that `[db]` profile (current name is a no-op) |
+| `n` with Connections focused | new named connection |
+| `e` with Connections focused | edit the focused connection |
+| `t` with Connections focused | test the focused connection (does not switch) |
 | `1`                          | preview columns                   |
 | `2`                          | preview constraints (views: schema definition) |
 | `3`                          | preview indexes                   |
