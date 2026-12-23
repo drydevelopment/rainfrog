@@ -12,7 +12,7 @@ version ?= ""
 
 .DEFAULT_GOAL := restart
 
-.PHONY: dev profile restart release fork-release ci ci-signoff
+.PHONY: dev profile restart release fork-release ci ci-signoff upstream-status
 dev:
 	cargo run -- -u $(url)
 
@@ -90,6 +90,27 @@ ci:
 	cargo fmt --all --check
 	cargo clippy --all-targets --all-features --workspace -- -D warnings
 	cargo test --workspace --all-features
+
+upstream-status:
+	git fetch origin
+	git fetch upstream
+	@echo "origin/main:   $$(git log -1 --oneline origin/main)"
+	@echo "upstream/main: $$(git log -1 --oneline upstream/main)"
+	@echo "merge-base:    $$(git log -1 --oneline $$(git merge-base origin/main upstream/main))"
+	@set -- $$(git rev-list --left-right --count origin/main...upstream/main); \
+	echo "origin ahead / behind: $$1 / $$2"; \
+	if [ "$$2" = 0 ]; then \
+	  echo "origin/main already contains upstream/main"; \
+	else \
+	  echo "merge needed. keep-ours on conflict:"; \
+	  echo "  .github/workflows/ci.yml"; \
+	  echo "  .github/workflows/cd.yml"; \
+	  echo "  Makefile"; \
+	  echo "  Cargo.toml"; \
+	  echo "  CHANGELOG.md"; \
+	  echo "  AGENTS.md"; \
+	  echo "  .config/rainfrog_config.toml"; \
+	fi
 
 ci-signoff: ci
 	@echo "$$(git remote get-url origin)" | grep -q 'drydevelopment/rainfrog' || { echo "origin is not drydevelopment/rainfrog"; exit 1; }
