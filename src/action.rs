@@ -25,9 +25,16 @@ pub struct MenuTarget {
   pub kind: MenuItemKind,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Display, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Display, Deserialize)]
 pub enum ExportFormat {
   CSV,
+  JSON,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExplainWrapMode {
+  Plan,
+  Analyze,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Display, Deserialize)]
@@ -44,13 +51,40 @@ pub enum Action {
   Refresh,
   Error(String),
   Help,
+  ShowCommandPalette,
   SubmitEditorQuery,
   SubmitEditorQueryBypassParser,
   SubmitEditorBuffer,
+  ExplainEditorQuery,
+  ExplainAnalyzeEditorQuery,
   ShowExecuteChooser {
     options: Vec<crate::sql_script::ExecuteChoice>,
     bypass: bool,
+    wrap: Option<ExplainWrapMode>,
   },
+  ExplainUnsupported {
+    sql: String,
+    reason: String,
+  },
+  ShowParameters {
+    sql: Vec<String>,
+    bypass: bool,
+    script: bool,
+  },
+  ShowConsoleChooser, // keybinding unit action (TOML: "ShowConsoleChooser")
+  OpenConsoleChooser {
+    names: Vec<String>,
+    selected: usize,
+  }, // Editor → App (not bindable)
+  SelectConsole(usize),
+  NewConsole,
+  CloseConsole(usize),
+  RenameConsole {
+    index: usize,
+    name: String,
+  }, // App → Editor (not bindable)
+  RecordConsoleLastRun(String), // App → Editor (not bindable)
+  ConsoleCapReached,            // Editor → App (not bindable)
   QueryScript {
     statements: Vec<String>,
     confirmed: bool,
@@ -63,6 +97,7 @@ pub enum Action {
   CloseResultTab,
   ClearExecutionLog,
   TriggerCompletion,
+  NavigateToObject, // keybinding unit action (TOML: "NavigateToObject")
   RequestExternalEditor,
   EditQueryExternally(Vec<String>),
   FormatQuery, // keybinding unit action (TOML: "FormatQuery")
@@ -88,15 +123,18 @@ pub enum Action {
   FocusHistory,
   FocusData,
   FocusFavorites,
+  FocusConnections,
   CycleFocusForwards,
   CycleFocusBackwards,
   IncreaseSectionSize,
   DecreaseSectionSize,
   ToggleDataFullscreen,
+  ToggleSchema,
   LoadMenu,
+  SwitchConnection(String),
   CopyData(String),
   RequestExportData(i64),
-  ExportData(ExportFormat),
+  ExportData(ExportFormat, bool), // (format, headers)
   ExportDataFinished,
   RequestYankAll(i64),
   YankAll,
@@ -106,35 +144,51 @@ pub enum Action {
 }
 
 impl Action {
+  fn human_label(&self) -> Option<&'static str> {
+    Some(match self {
+      Action::SubmitEditorQuery => "Run current",
+      Action::SubmitEditorQueryBypassParser => "Run without parser",
+      Action::SubmitEditorBuffer => "Run buffer",
+      Action::ExplainEditorQuery => "Explain plan",
+      Action::ExplainAnalyzeEditorQuery => "Explain analyze",
+      Action::FormatQuery => "Format",
+      Action::AbortQuery => "Abort",
+      Action::Help => "Help",
+      Action::ShowCommandPalette => "Commands",
+      Action::FocusMenu => "Focus Schema",
+      Action::FocusEditor => "Focus Query",
+      Action::FocusData => "Focus Results",
+      Action::FocusHistory => "Focus History",
+      Action::FocusFavorites => "Focus Favorites",
+      Action::FocusConnections => "Connections",
+      Action::CycleFocusForwards => "Next pane",
+      Action::CycleFocusBackwards => "Previous pane",
+      Action::ToggleDataFullscreen => "Toggle fullscreen",
+      Action::ToggleSchema => "Toggle Schema",
+      Action::IncreaseSectionSize => "Widen pane",
+      Action::DecreaseSectionSize => "Narrow pane",
+      Action::ShowDataOutput => "Show Output",
+      Action::ShowDataResults => "Show Results",
+      Action::PrevResultTab => "Previous result",
+      Action::NextResultTab => "Next result",
+      Action::CloseResultTab => "Close result",
+      Action::ClearExecutionLog => "Clear Output",
+      Action::RequestExternalEditor => "External editor",
+      Action::ShowConsoleChooser => "Consoles",
+      Action::Quit => "Quit",
+      Action::LoadMenu => "Reload Schema",
+      Action::TriggerCompletion => "Complete",
+      Action::NavigateToObject => "Go to Object",
+      _ => return None,
+    })
+  }
+
   pub fn help_label(&self) -> String {
-    match self {
-      Action::SubmitEditorQuery => "Run current".to_owned(),
-      Action::SubmitEditorQueryBypassParser => "Run without parser".to_owned(),
-      Action::SubmitEditorBuffer => "Run buffer".to_owned(),
-      Action::FormatQuery => "Format".to_owned(),
-      Action::AbortQuery => "Abort".to_owned(),
-      Action::Help => "Help".to_owned(),
-      Action::FocusMenu => "Focus Schema".to_owned(),
-      Action::FocusEditor => "Focus Query".to_owned(),
-      Action::FocusData => "Focus Results".to_owned(),
-      Action::FocusHistory => "Focus History".to_owned(),
-      Action::FocusFavorites => "Focus Favorites".to_owned(),
-      Action::CycleFocusForwards => "Next pane".to_owned(),
-      Action::CycleFocusBackwards => "Previous pane".to_owned(),
-      Action::ToggleDataFullscreen => "Toggle fullscreen".to_owned(),
-      Action::IncreaseSectionSize => "Widen pane".to_owned(),
-      Action::DecreaseSectionSize => "Narrow pane".to_owned(),
-      Action::ShowDataOutput => "Show Output".to_owned(),
-      Action::ShowDataResults => "Show Results".to_owned(),
-      Action::PrevResultTab => "Previous result".to_owned(),
-      Action::NextResultTab => "Next result".to_owned(),
-      Action::CloseResultTab => "Close result".to_owned(),
-      Action::ClearExecutionLog => "Clear Output".to_owned(),
-      Action::RequestExternalEditor => "External editor".to_owned(),
-      Action::Quit => "Quit".to_owned(),
-      Action::LoadMenu => "Reload Schema".to_owned(),
-      Action::TriggerCompletion => "Complete".to_owned(),
-      other => other.to_string(),
-    }
+    self.human_label().map(str::to_owned).unwrap_or_else(|| self.to_string())
+  }
+
+  /// Bindable user-facing actions, excluding the palette itself.
+  pub fn palette_eligible(&self) -> bool {
+    !matches!(self, Action::ShowCommandPalette) && self.human_label().is_some()
   }
 }

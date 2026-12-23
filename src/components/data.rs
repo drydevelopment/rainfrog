@@ -2,7 +2,6 @@ use std::collections::VecDeque;
 
 use color_eyre::eyre::{self, Result};
 use crossterm::event::{KeyEvent, MouseEventKind};
-use csv::Writer;
 use ratatui::{prelude::*, symbols::scrollbar, widgets::*};
 use ratatui_textarea::{Input, Key};
 use sqlparser::ast::Statement;
@@ -21,8 +20,10 @@ use crate::{
   },
   components::Component,
   config::Config,
-  database::{Rows, header_to_vec, statement_type_string},
+  database::{Rows, statement_type_string},
+  export::{export_extension, export_rows},
   focus::Focus,
+  theme::Theme,
   utils::get_export_dir,
 };
 
@@ -37,6 +38,14 @@ const RESULT_TAB_DIVIDER: &str = " ";
 /// Hard cap so a long script cannot unbounded-grow RAM. Oldest tab is dropped.
 const MAX_RESULT_TABS: usize = 10;
 const RESULT_TAB_LABEL_MAX_COLS: usize = 24;
+
+fn is_single_column_explain(statement_type: &Option<Statement>, rows: &Rows) -> bool {
+  matches!(statement_type, Some(Statement::Explain { .. })) && rows.headers.len() < 2
+}
+
+fn explain_plan_lines(rows: &Rows) -> Vec<String> {
+  rows.rows.iter().map(|row| row.first().cloned().unwrap_or_default()).collect()
+}
 
 /// Collapse SQL to one line, strip `<>`, and truncate to ~24 columns.
 fn format_result_tab_label(sql: &str, fallback_n: usize) -> String {
@@ -107,6 +116,7 @@ pub trait SettableDataTable<'a> {
   fn set_cancelled(&mut self);
   fn result_tab_count(&self) -> usize;
   fn dismiss_overlay(&mut self);
+  fn clear_result_tabs(&mut self);
 }
 
 pub trait DataComponent<'a>: Component + SettableDataTable<'a> {}
@@ -183,12 +193,12 @@ fn error_text(error: &eyre::Report) -> String {
   format!("{error:#}")
 }
 
-fn format_execution_log(lines: &[ExecutionLogLine]) -> Text<'static> {
+fn format_execution_log(lines: &[ExecutionLogLine], theme: &Theme) -> Text<'static> {
   let mut out = Vec::new();
   for line in lines {
     match line {
       ExecutionLogLine::Separator(text) => {
-        out.push(Line::from(Span::styled(text.clone(), Style::default().fg(Color::DarkGray))));
+        out.push(Line::from(Span::styled(text.clone(), Style::default().fg(theme.muted))));
       },
       ExecutionLogLine::Entry(entry) => {
         let time = entry.timestamp.format("%H:%M:%S");
@@ -206,13 +216,13 @@ fn format_execution_log(lines: &[ExecutionLogLine]) -> Text<'static> {
             };
             out.push(Line::from(Span::styled(
               format!("           {rows}  {duration}"),
-              Style::default().fg(Color::Green),
+              Style::default().fg(theme.ok),
             )));
           },
           LogStatus::Error(message) => {
             out.push(Line::from(Span::styled(
               format!("           ERROR: {message}  {duration}"),
-              Style::default().fg(Color::Red),
+              Style::default().fg(theme.error),
             )));
           },
         }
@@ -659,12 +669,12 @@ impl<'a> SettableDataTable<'a> for Data<'a> {
           tab.state = DataState::NoResults;
           self.push_result_tab(tab);
           true
-        } else if matches!(statement_type, Some(Statement::Explain { .. })) {
-          tab.explain_width =
-            rows.rows.iter().fold(0_u16, |acc, r| acc.max(r.join(" ").len() as u16));
-          tab.explain_height = rows.rows.len() as u16;
+        } else if is_single_column_explain(&statement_type, &rows) {
+          let lines = explain_plan_lines(&rows);
+          tab.explain_width = lines.iter().fold(0_u16, |acc, line| acc.max(line.len() as u16));
+          tab.explain_height = lines.len() as u16;
           tab.explain_scroll = Some(ExplainOffsets { y_offset: 0, x_offset: 0 });
-          tab.state = DataState::Explain(Text::from_iter(rows.rows.iter().map(|r| r.join(" "))));
+          tab.state = DataState::Explain(Text::from_iter(lines));
           self.push_result_tab(tab);
           true
         } else {
@@ -706,7 +716,9 @@ impl<'a> SettableDataTable<'a> for Data<'a> {
             .header(header_row)
             .style(Style::default())
             .column_spacing(COLUMN_SPACING)
-            .row_highlight_style(Style::default().fg(Color::LightBlue).reversed().bold());
+            .row_highlight_style(
+              Style::default().fg(self.config.theme.selection).reversed().bold(),
+            );
           tab.scrollable.set_table(buf_table, column_widths, rows.rows.len(), data_row_offset);
           tab.state = DataState::HasResults(rows);
           self.push_result_tab(tab);
@@ -748,6 +760,16 @@ impl<'a> SettableDataTable<'a> for Data<'a> {
 
   fn dismiss_overlay(&mut self) {
     self.overlay = DataState::Blank;
+  }
+
+  fn clear_result_tabs(&mut self) {
+    self.tabs.clear();
+    self.selected = 0;
+    self.next_tab_number = 1;
+    self.pending_tab_sql = None;
+    self.overlay = DataState::Blank;
+    self.view = DataPaneView::Results;
+    self.output_offset = 0;
   }
 }
 
@@ -966,7 +988,7 @@ impl Component for Data<'_> {
           self.close_selected_result_tab();
         }
       },
-      Action::ExportData(_) => {
+      Action::ExportData(format, headers) => {
         let rows = if self.should_show_overlay() {
           None
         } else {
@@ -980,16 +1002,15 @@ impl Component for Data<'_> {
           return Ok(None);
         };
         let name = format!(
-          "rainfrog_export_{}_rows_{}.csv",
+          "rainfrog_export_{}_rows_{}.{}",
           rows.rows.len(),
-          chrono::Utc::now().timestamp()
+          chrono::Utc::now().timestamp(),
+          export_extension(format)
         );
-        let mut writer = Writer::from_path(get_export_dir().join(name))?;
-        writer.write_record(header_to_vec(&rows.headers))?;
-        for row in &rows.rows {
-          writer.write_record(row)?;
-        }
-        writer.flush()?;
+        let bytes = export_rows(rows, format, headers)?;
+        let dir = get_export_dir();
+        std::fs::create_dir_all(&dir)?;
+        std::fs::write(dir.join(name), bytes)?;
         self.command_tx.clone().unwrap().send(Action::ExportDataFinished)?;
       },
       Action::YankAll => {
@@ -1025,9 +1046,9 @@ impl Component for Data<'_> {
     if self.view == DataPaneView::Output {
       let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(if focused { Style::new().green() } else { Style::new().dim() })
+        .border_style(app_state.theme.focused_border(focused))
         .title(self.pane_title_line(&focus_hint, "", app_state));
-      let text = format_execution_log(&app_state.execution_log);
+      let text = format_execution_log(&app_state.execution_log, &app_state.theme);
       let line_count = text.lines.len() as u16;
       let inner_height = block.inner(area).height;
       let max_offset = line_count.saturating_sub(inner_height);
@@ -1044,7 +1065,7 @@ impl Component for Data<'_> {
     let extra = self.results_title_extra();
     let block = Block::default()
       .borders(Borders::ALL)
-      .border_style(if focused { Style::new().green() } else { Style::new().dim() })
+      .border_style(app_state.theme.focused_border(focused))
       .title(self.pane_title_line(&focus_hint, &extra, app_state));
     let inner_area = block.inner(area);
     f.render_widget(block, area);
@@ -1060,7 +1081,7 @@ impl Component for Data<'_> {
       self.tab_strip = Some(chunks[0]);
       let titles = self.tab_titles();
       let tabs = Tabs::new(titles)
-        .highlight_style(Style::new().fg(Color::Green).reversed())
+        .highlight_style(Style::new().fg(app_state.theme.focus).reversed())
         .select(self.selected.min(self.tabs.len().saturating_sub(1)))
         .padding(RESULT_TAB_PADDING_LEFT, RESULT_TAB_PADDING_RIGHT)
         .divider(RESULT_TAB_DIVIDER);
@@ -1135,7 +1156,7 @@ impl<'a> Data<'a> {
       DataState::Error(e) => {
         f.render_widget(
           Paragraph::new(error_text(e))
-            .style(Style::default().fg(Color::Red))
+            .style(Style::default().fg(app_state.theme.error))
             .wrap(Wrap { trim: true }),
           area,
         );
@@ -1146,13 +1167,13 @@ impl<'a> Data<'a> {
           None => "Loading…".to_owned(),
         };
         f.render_widget(
-          Paragraph::new(Text::from(copy).fg(Color::Green)).wrap(Wrap { trim: false }),
+          Paragraph::new(Text::from(copy).fg(app_state.theme.ok)).wrap(Wrap { trim: false }),
           area,
         );
       },
       DataState::Cancelled => {
         f.render_widget(
-          Paragraph::new(Text::from("Query cancelled.").fg(Color::Yellow))
+          Paragraph::new(Text::from("Query cancelled.").fg(app_state.theme.warn))
             .wrap(Wrap { trim: false }),
           area,
         );
@@ -1677,6 +1698,15 @@ mod tests {
   }
 
   #[test]
+  fn clear_result_tabs_drops_grids() {
+    let mut data = Data::new();
+    data.set_data_state(Some(Ok(sample_grid("one"))), None);
+    data.set_data_state(Some(Ok(sample_grid("two"))), None);
+    data.clear_result_tabs();
+    assert_eq!(data.result_tab_count(), 0);
+  }
+
+  #[test]
   fn clicking_a_result_tab_selects_it() {
     let mut data = Data::new();
     data.set_data_state(Some(Ok(sample_grid("one"))), None);
@@ -1786,5 +1816,121 @@ mod tests {
     assert_eq!(data.result_tab_count(), 1);
     assert_eq!(data.tabs[0].label, "SELECT 1 WHERE false");
     assert!(matches!(data.tabs[0].state, DataState::NoResults));
+  }
+
+  fn explain_statement() -> Statement {
+    sqlparser::parser::Parser::parse_sql(
+      &sqlparser::dialect::PostgreSqlDialect {},
+      "EXPLAIN SELECT 1",
+    )
+    .unwrap()
+    .into_iter()
+    .next()
+    .unwrap()
+  }
+
+  fn explain_text(state: &DataState<'_>) -> String {
+    match state {
+      DataState::Explain(text) => text.to_string(),
+      _ => panic!("expected Explain text"),
+    }
+  }
+
+  fn press_export(data: &mut Data<'_>) {
+    let state = app_state_with_focus(Focus::Data);
+    data
+      .handle_key_events(
+        KeyEvent::new(crossterm::event::KeyCode::Char('P'), crossterm::event::KeyModifiers::NONE),
+        &state,
+      )
+      .unwrap();
+  }
+
+  #[test]
+  fn export_key_requests_export_on_a_grid() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut data = Data::new();
+    data.register_action_handler(tx).unwrap();
+    data.set_data_state(Some(Ok(sample_grid("one"))), None);
+    press_export(&mut data);
+    assert_eq!(rx.try_recv().unwrap(), Action::RequestExportData(1));
+  }
+
+  #[test]
+  fn export_key_is_noop_on_explain_or_overlay() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut data = Data::new();
+    data.register_action_handler(tx).unwrap();
+    data.set_data_state(
+      Some(Ok(Rows {
+        headers: vec![Header { name: "QUERY PLAN".into(), type_name: "text".into() }],
+        rows: vec![vec!["Seq Scan".into()]],
+        rows_affected: None,
+      })),
+      Some(explain_statement()),
+    );
+    press_export(&mut data);
+    assert!(rx.try_recv().is_err(), "P on an Explain tab must not export");
+
+    data.set_data_state(
+      Some(Ok(Rows { headers: vec![], rows: vec![], rows_affected: Some(3) })),
+      None,
+    );
+    press_export(&mut data);
+    assert!(rx.try_recv().is_err(), "P on a DML overlay must not export");
+  }
+
+  #[test]
+  fn single_column_explain_keeps_leading_indent() {
+    let mut data = Data::new();
+    data.set_data_state(
+      Some(Ok(Rows {
+        headers: vec![Header { name: "QUERY PLAN".into(), type_name: "text".into() }],
+        rows: vec![
+          vec!["Seq Scan on t  (cost=0.00..1.00 rows=1 width=4)".into()],
+          vec!["  Filter: (id = 1)".into()],
+        ],
+        rows_affected: None,
+      })),
+      Some(explain_statement()),
+    );
+    assert_eq!(data.result_tab_count(), 1);
+    let text = explain_text(&data.tabs[0].state);
+    assert!(text.contains("Seq Scan on t"));
+    assert!(text.contains("  Filter: (id = 1)"), "indent must survive: {text:?}");
+    assert!(!text.contains("QUERY PLAN Seq Scan"), "must not smash header into the plan");
+  }
+
+  #[test]
+  fn multi_column_explain_stays_a_grid() {
+    let mut data = Data::new();
+    data.set_data_state(
+      Some(Ok(Rows {
+        headers: vec![
+          Header { name: "id".into(), type_name: "int".into() },
+          Header { name: "select_type".into(), type_name: "text".into() },
+          Header { name: "table".into(), type_name: "text".into() },
+        ],
+        rows: vec![vec!["1".into(), "SIMPLE".into(), "users".into()]],
+        rows_affected: None,
+      })),
+      Some(explain_statement()),
+    );
+    assert_eq!(data.result_tab_count(), 1);
+    match &data.tabs[0].state {
+      DataState::HasResults(rows) => {
+        assert_eq!(rows.headers[1].name, "select_type");
+        assert_eq!(rows.rows[0][2], "users");
+      },
+      _ => panic!("expected HasResults grid"),
+    }
+
+    let state = app_state_with_focus(Focus::Data);
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 10)).unwrap();
+    terminal.draw(|frame| data.draw(frame, frame.area(), &state).unwrap()).unwrap();
+    let rendered: String =
+      terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect();
+    assert!(rendered.contains("select_type"), "grid headers should be visible: {rendered}");
+    assert!(rendered.contains("SIMPLE"));
   }
 }

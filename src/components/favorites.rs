@@ -308,11 +308,8 @@ impl Component for Favorites {
 
   fn draw(&mut self, f: &mut Frame<'_>, area: Rect, app_state: &AppState) -> Result<()> {
     let focused = app_state.focus == Focus::Favorites;
-    let block = Block::default().borders(Borders::ALL).border_style(if focused {
-      Style::new().green()
-    } else {
-      Style::new().dim()
-    });
+    let theme = &app_state.theme;
+    let block = Block::default().borders(Borders::ALL).border_style(theme.focused_border(focused));
 
     let scrollbar_margin = area.inner(Margin { vertical: 1, horizontal: 0 });
 
@@ -374,7 +371,7 @@ impl Component for Favorites {
           if !focused {
             Style::new().dim()
           } else if self.search_focused {
-            Style::default().fg(Color::Yellow)
+            Style::default().fg(theme.warn)
           } else {
             Style::default()
           },
@@ -386,7 +383,7 @@ impl Component for Favorites {
     f.render_stateful_widget(list, layout[layout.len().saturating_sub(1)], &mut self.list_state);
     let vertical_scrollbar = Scrollbar::new(ScrollbarOrientation::VerticalRight)
       .symbols(scrollbar::VERTICAL)
-      .style(if focused { Style::default().fg(Color::Green) } else { Style::default() });
+      .style(if focused { Style::default().fg(theme.focus) } else { Style::default() });
     let mut vertical_scrollbar_state = ScrollbarState::new(filtered_count.saturating_sub(1))
       .position(self.list_state.selected().unwrap_or(0));
     f.render_stateful_widget(vertical_scrollbar, scrollbar_margin, &mut vertical_scrollbar_state);

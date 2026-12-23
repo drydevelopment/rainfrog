@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 #[cfg(feature = "arboard")]
 use arboard::Clipboard;
 use color_eyre::eyre::{Result, eyre};
@@ -6,7 +8,7 @@ use ratatui::{
   Frame,
   layout::{Constraint, Direction, Layout, Position},
   prelude::Rect,
-  style::{Color, Modifier, Style},
+  style::{Modifier, Style},
   text::{Line, Span},
   widgets::{Block, Borders, Clear, Padding, Paragraph, Tabs, Wrap},
 };
@@ -16,28 +18,33 @@ use tokio::sync::mpsc::{self};
 use unicode_width::UnicodeWidthStr;
 
 use crate::{
-  action::{Action, ExportFormat, MenuItemKind, MenuPreview},
-  cli::{Cli, Driver},
+  action::{Action, ExplainWrapMode, MenuItemKind, MenuPreview, MenuTarget},
+  cli::{Cli, Driver, connection_cli},
   completion::{CompletionCoordinator, CompletionDatabaseEvent},
   components::{
     Component, ComponentImpls,
     data::{Data, DataComponent},
-    editor::Editor,
+    editor::{Editor, EditorComponent},
     favorites::{FavoriteEntries, Favorites},
     history::History,
     menu::{Menu, MenuComponent},
   },
-  config::{Config, KeyBindings},
+  config::{Config, ConnectionString, KeyBindings},
   database::{self, Database, DbTaskResult, ExecutionType, Rows},
+  explain::{ExplainWrap, wrap_explain},
   external_editor,
   focus::Focus,
   formatter,
+  keyring::{Password, save_password, try_get_password},
   popups::{
-    PopUp, PopUpPayload, confirm_bypass::ConfirmBypass, confirm_export::ConfirmExport,
-    confirm_query::ConfirmQuery, confirm_script::ConfirmScript, confirm_tx::ConfirmTx,
-    confirm_yank::ConfirmYank, execute_chooser::ExecuteChooser, exporting::Exporting, help::Help,
-    name_favorite::NameFavorite,
+    PopUp, PopUpPayload, command_palette::CommandPalette, confirm_bypass::ConfirmBypass,
+    confirm_export::ConfirmExport, confirm_query::ConfirmQuery, confirm_script::ConfirmScript,
+    confirm_tx::ConfirmTx, confirm_yank::ConfirmYank, consoles::ConsoleChooser,
+    execute_chooser::ExecuteChooser, export_chooser::ExportChooser, exporting::Exporting,
+    help::Help, name_favorite::NameFavorite, parameters::Parameters, password::PasswordPrompt,
+    rename_console::RenameConsole,
   },
+  theme::Theme,
   tui,
   ui::center,
 };
@@ -47,6 +54,40 @@ const DEFAULT_TABS_HEIGHT_PERCENT: u16 = 45;
 const MIN_SECTION_PERCENT: u16 = 10;
 const MAX_SECTION_PERCENT: u16 = 90;
 const SECTION_RESIZE_STEP: i16 = 5;
+const BUSY_SWITCH_MESSAGE: &str = "A query is running. Abort it first.";
+const NO_CONNECTIONS_MESSAGE: &str = "No named connections in config.";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SwitchPreflight {
+  NoOp,
+  Busy,
+  Ready,
+}
+
+#[derive(Debug)]
+enum PreparedSwitch {
+  Ready { driver: Driver, cli: Cli },
+  NeedPassword { name: String, username: String },
+}
+
+struct PendingSwitch<'a> {
+  driver: Driver,
+  cli: Cli,
+  name: String,
+  persist_password: Option<&'a Password>,
+}
+
+fn database_for_driver(driver: Driver) -> Box<dyn Database> {
+  match driver {
+    Driver::Postgres => Box::new(database::PostgresDriver::new()),
+    Driver::MySql => Box::new(database::MySqlDriver::new()),
+    Driver::Sqlite => Box::new(database::SqliteDriver::new()),
+    #[cfg(feature = "oracle")]
+    Driver::Oracle => Box::new(database::OracleDriver::new()),
+    #[cfg(feature = "duckdb")]
+    Driver::DuckDb => Box::new(database::DuckDbDriver::new()),
+  }
+}
 
 /// Padding and divider passed to the Query/History/Favorites `Tabs` widget.
 const QUERY_TAB_PADDING_LEFT: &str = " ";
@@ -135,14 +176,17 @@ pub struct AppState {
   pub last_query_end: Option<chrono::DateTime<chrono::Utc>>,
   pub query_task_running: bool,
   pub connection_label: String,
+  /// Named `[db]` profile for the live connection, if startup used one.
+  pub connection_name: Option<String>,
   pub execution_log: Vec<ExecutionLogLine>,
   /// 1-based current statement and total while a buffer script is running.
   pub script_progress: Option<(usize, usize)>,
+  pub theme: Theme,
 }
 
 pub struct Components<'a> {
   pub menu: Box<dyn MenuComponent<'a>>,
-  pub editor: Box<dyn Component>,
+  pub editor: Box<dyn EditorComponent>,
   pub history: Box<dyn Component>,
   pub data: Box<dyn DataComponent<'a>>,
   pub favorites: Box<dyn Component>,
@@ -161,6 +205,7 @@ pub struct App {
   popup: Option<Box<dyn PopUp>>,
   completion: CompletionCoordinator,
   menu_width_percent: u16,
+  schema_hidden: bool,
   tabs_height_percent: u16,
   data_fullscreen_restore: Option<(u16, u16)>,
   format_generation: Option<u64>,
@@ -168,6 +213,7 @@ pub struct App {
   last_submitted_sql: String,
   help_open: bool,
   script_added_result_tab: bool,
+  last_parameter_values: HashMap<String, String>,
 }
 
 pub(crate) fn format_footer_key_hint(hint: &str) -> String {
@@ -327,14 +373,20 @@ fn footer_help_parts(
   connection_label: &str,
   status: Option<&str>,
   result_tab_count: usize,
+  search_prompt: Option<&str>,
 ) -> (String, Vec<FooterAction>) {
   let left = compose_left(connection_label, status, None);
 
   let mut actions: Vec<FooterAction> = Vec::new();
+  let searching = focus == Focus::Editor && search_prompt.is_some();
   if query_task_running && focus != Focus::PopUp {
     if let Some(hint) = footer_action(config, focus, &Action::AbortQuery, "Abort") {
       actions.push(hint);
     }
+  } else if searching {
+    let pattern = search_prompt.unwrap_or("");
+    actions.push(FooterAction { keys: format!("/{pattern}"), label: "Search".to_owned() });
+    actions.push(FooterAction { keys: "ESC".to_owned(), label: "Cancel".to_owned() });
   } else {
     match focus {
       Focus::Editor => {
@@ -365,10 +417,15 @@ fn footer_help_parts(
           actions.push(hint);
         }
       },
-      Focus::Menu => actions.push(FooterAction {
-        keys: "ENTER".to_owned(),
-        label: "Preview  / Search  R Reload".to_owned(),
-      }),
+      Focus::Menu => {
+        actions.push(FooterAction {
+          keys: "ENTER".to_owned(),
+          label: "Preview  / Search  D DDL  R Reload".to_owned(),
+        });
+        if let Some(hint) = footer_action(config, focus, &Action::FocusConnections, "Connections") {
+          actions.push(hint);
+        }
+      },
       Focus::Data => {
         if status == Some("Output") {
           if let Some(hint) = footer_action(config, focus, &Action::ShowDataResults, "Results") {
@@ -405,7 +462,11 @@ fn footer_help_parts(
       },
     }
   }
-  if let Some(hint) = footer_action(config, focus, &Action::Help, "Help") {
+  if searching {
+    if let Some(hint) = footer_action_preferring(config, focus, &Action::Help, "Help", &["<f1>"]) {
+      actions.push(hint);
+    }
+  } else if let Some(hint) = footer_action(config, focus, &Action::Help, "Help") {
     actions.push(hint);
   } else {
     actions.push(FooterAction { keys: "?".to_owned(), label: "Help".to_owned() });
@@ -419,6 +480,7 @@ fn footer_left_spans(
   status: Option<&str>,
   duration: Option<&str>,
   focus: Focus,
+  theme: &Theme,
 ) -> Vec<Span<'static>> {
   let mut spans = Vec::new();
   let mut first = true;
@@ -440,7 +502,7 @@ fn footer_left_spans(
         &mut spans,
         Span::styled(
           mode.to_owned(),
-          Style::new().fg(Color::Green).add_modifier(Modifier::REVERSED),
+          Style::new().fg(theme.focus).add_modifier(Modifier::REVERSED),
         ),
         &mut first,
       );
@@ -458,13 +520,13 @@ fn footer_left_spans(
   spans
 }
 
-fn footer_action_spans(actions: &[FooterAction]) -> Vec<Span<'static>> {
+fn footer_action_spans(actions: &[FooterAction], theme: &Theme) -> Vec<Span<'static>> {
   let mut spans = Vec::new();
   for (index, action) in actions.iter().enumerate() {
     if index > 0 {
       spans.push(Span::raw("  "));
     }
-    spans.push(Span::styled(action.keys.clone(), Style::new().fg(Color::Green)));
+    spans.push(Span::styled(action.keys.clone(), Style::new().fg(theme.focus)));
     spans.push(Span::styled(format!(" {}", action.label), Style::new().dim()));
   }
   spans
@@ -479,7 +541,28 @@ fn footer_help_text(
   status: Option<&str>,
 ) -> String {
   let (left, actions) =
-    footer_help_parts(config, focus, query_task_running, connection_label, status, 0);
+    footer_help_parts(config, focus, query_task_running, connection_label, status, 0, None);
+  compose_footer(&left, &actions)
+}
+
+#[cfg(test)]
+fn footer_help_text_with_search(
+  config: &Config,
+  focus: Focus,
+  query_task_running: bool,
+  connection_label: &str,
+  status: Option<&str>,
+  search_prompt: Option<&str>,
+) -> String {
+  let (left, actions) = footer_help_parts(
+    config,
+    focus,
+    query_task_running,
+    connection_label,
+    status,
+    0,
+    search_prompt,
+  );
   compose_footer(&left, &actions)
 }
 
@@ -504,7 +587,6 @@ impl App {
       },
       should_quit: false,
       mouse_mode_override,
-      config,
       last_tick_key_events: Vec::new(),
       last_frame_mouse_event: None,
       state: AppState {
@@ -516,14 +598,18 @@ impl App {
         favorites: favorite_entries,
         query_task_running: false,
         connection_label: String::new(),
+        connection_name: None,
         execution_log: Vec::new(),
         script_progress: None,
+        theme: config.theme,
       },
+      config,
       last_focused_tab: Focus::Editor,
       last_focused_component: focus,
       popup: None,
       completion,
       menu_width_percent: DEFAULT_MENU_WIDTH_PERCENT,
+      schema_hidden: false,
       tabs_height_percent: DEFAULT_TABS_HEIGHT_PERCENT,
       data_fullscreen_restore: None,
       format_generation: None,
@@ -531,6 +617,7 @@ impl App {
       last_submitted_sql: String::new(),
       help_open: false,
       script_added_result_tab: false,
+      last_parameter_values: HashMap::new(),
     })
   }
 
@@ -624,6 +711,16 @@ impl App {
     }
   }
 
+  fn log_explain_unsupported(&mut self, sql: &str, reason: &str) {
+    self.state.execution_log.push(ExecutionLogLine::Entry(ExecutionLogEntry {
+      timestamp: chrono::Local::now(),
+      sql_preview: crate::sql_script::preview_sql(sql, 80),
+      status: LogStatus::Error(reason.to_owned()),
+      rows: None,
+      duration: chrono::Duration::zero(),
+    }));
+  }
+
   fn append_log_entry(&mut self, sql: &str, results: &color_eyre::eyre::Result<database::Rows>) {
     let (status, rows) = match results {
       Ok(rows) => {
@@ -640,6 +737,14 @@ impl App {
       rows,
       duration: self.log_duration(),
     }));
+  }
+
+  fn log_console_cap(&mut self, action_tx: &mpsc::UnboundedSender<Action>) {
+    self
+      .state
+      .execution_log
+      .push(ExecutionLogLine::Separator(crate::components::editor::CONSOLE_CAP_MESSAGE.to_owned()));
+    let _ = action_tx.send(Action::ShowDataOutput);
   }
 
   fn set_focus(&mut self, focus: Focus) {
@@ -664,6 +769,7 @@ impl App {
       Focus::Menu => self.components.menu.captures_key(key),
       Focus::Favorites => self.components.favorites.captures_key(key),
       Focus::Editor => self.components.editor.captures_key(key),
+      Focus::PopUp => self.popup.as_ref().is_some_and(|popup| popup.captures_key(key)),
       _ => false,
     };
     if captured {
@@ -733,6 +839,57 @@ impl App {
     }
   }
 
+  fn focus_menu(&mut self) {
+    self.schema_hidden = false;
+    self.set_focus(Focus::Menu);
+  }
+
+  fn toggle_schema(&mut self) {
+    if self.schema_hidden {
+      self.schema_hidden = false;
+      self.set_focus(Focus::Menu);
+    } else {
+      self.schema_hidden = true;
+      if self.state.focus == Focus::Menu {
+        self.last_focused_tab();
+      }
+    }
+  }
+
+  fn cycle_focus_forwards(&mut self) {
+    match self.state.focus {
+      Focus::Menu => self.set_focus(Focus::Editor),
+      Focus::Editor => self.set_focus(Focus::Data),
+      Focus::Data => self.set_focus(Focus::History),
+      Focus::History => self.set_focus(Focus::Favorites),
+      Focus::Favorites => {
+        if self.schema_hidden {
+          self.set_focus(Focus::Editor);
+        } else {
+          self.set_focus(Focus::Menu);
+        }
+      },
+      Focus::PopUp => {},
+    }
+  }
+
+  fn cycle_focus_backwards(&mut self) {
+    match self.state.focus {
+      Focus::History => self.set_focus(Focus::Data),
+      Focus::Data => self.set_focus(Focus::Editor),
+      Focus::Editor => {
+        if self.schema_hidden {
+          self.set_focus(Focus::Favorites);
+        } else {
+          self.set_focus(Focus::Menu);
+        }
+      },
+      Focus::Menu => self.set_focus(Focus::Favorites),
+      Focus::Favorites => self.set_focus(Focus::History),
+      Focus::PopUp => {},
+    }
+  }
+
   fn last_focused_component(&mut self) {
     match self.last_focused_component {
       Focus::Menu => self.set_focus(Focus::Menu),
@@ -744,20 +901,137 @@ impl App {
     }
   }
 
+  fn dispatch_from_palette(
+    &mut self,
+    action: Action,
+    action_tx: &mpsc::UnboundedSender<Action>,
+  ) -> Result<()> {
+    self.last_focused_component();
+    if !matches!(action, Action::ShowCommandPalette) {
+      action_tx.send(action)?;
+    }
+    Ok(())
+  }
+
+  fn switch_preflight(&self, name: &str) -> SwitchPreflight {
+    if self.state.connection_name.as_deref() == Some(name) {
+      SwitchPreflight::NoOp
+    } else if self.state.query_task_running {
+      SwitchPreflight::Busy
+    } else {
+      SwitchPreflight::Ready
+    }
+  }
+
+  fn start_connection_switch(&mut self, name: &str) -> Option<PreparedSwitch> {
+    match self.switch_preflight(name) {
+      SwitchPreflight::NoOp => None,
+      SwitchPreflight::Busy => {
+        self.set_data_state(Some(Err(eyre!(BUSY_SWITCH_MESSAGE))), None);
+        None
+      },
+      SwitchPreflight::Ready => match self.prepare_connection_switch(name) {
+        Err(error) => {
+          self.set_data_state(Some(Err(error)), None);
+          None
+        },
+        Ok(prepared) => Some(prepared),
+      },
+    }
+  }
+
+  fn prepare_connection_switch(&self, name: &str) -> Result<PreparedSwitch> {
+    let conn = self.config.db.get(name).ok_or_else(|| eyre!("Unknown connection '{name}'"))?;
+    match &conn.connection {
+      ConnectionString::Raw { .. } => {
+        let (driver, cli) = connection_cli(&self.config, name, None)?;
+        Ok(PreparedSwitch::Ready { driver, cli })
+      },
+      ConnectionString::Structured { details } => {
+        match try_get_password(name, &details.username)? {
+          Some(password) => {
+            let (driver, cli) = connection_cli(&self.config, name, Some(&password))?;
+            Ok(PreparedSwitch::Ready { driver, cli })
+          },
+          None => Ok(PreparedSwitch::NeedPassword {
+            name: name.to_owned(),
+            username: details.username.clone(),
+          }),
+        }
+      },
+    }
+  }
+
+  fn focus_named_connections(&mut self) {
+    if self.config.db.is_empty() {
+      self.set_data_state(Some(Err(eyre!(NO_CONNECTIONS_MESSAGE))), None);
+      return;
+    }
+    self.focus_menu();
+    self.components.menu.focus_connections(self.state.connection_name.as_deref());
+  }
+
+  fn report_switch_failure(&mut self, error: color_eyre::eyre::Report) {
+    self.set_data_state(Some(Err(error)), None);
+    self.set_focus(Focus::Menu);
+  }
+
+  fn save_switch_password(&self, name: &str, password: &Password) {
+    let Some(conn) = self.config.db.get(name) else {
+      return;
+    };
+    let ConnectionString::Structured { details } = &conn.connection else {
+      return;
+    };
+    if let Err(error) = save_password(name, &details.username, password) {
+      log::error!("could not save connection password: {error:#}");
+    }
+  }
+
+  async fn complete_connection_switch(
+    &mut self,
+    database: &mut Box<dyn Database>,
+    tui: &mut tui::Tui,
+    action_tx: &mpsc::UnboundedSender<Action>,
+    pending: PendingSwitch<'_>,
+  ) -> Result<()> {
+    let mut candidate = database_for_driver(pending.driver);
+    match candidate.init(pending.cli).await {
+      Err(error) => {
+        self.report_switch_failure(error);
+      },
+      Ok(_) => {
+        if let Some(password) = pending.persist_password {
+          self.save_switch_password(&pending.name, password);
+        }
+        *database = candidate;
+        self.apply_successful_switch(pending.driver, pending.name, database.builtin_functions());
+        tui.set_title(format!("rainfrog({})", self.state.connection_label))?;
+        action_tx.send(Action::LoadMenu)?;
+      },
+    }
+    Ok(())
+  }
+
+  fn apply_successful_switch(&mut self, driver: Driver, name: String, builtins: &[&str]) {
+    self.state.driver = driver;
+    self.state.connection_name = Some(name.clone());
+    self.state.connection_label = name.clone();
+    self.completion.cancel_all();
+    self.completion.set_builtin_functions(builtins);
+    self.components.data.clear_result_tabs();
+    self.state.execution_log.clear();
+    self.set_focus(Focus::Menu);
+    self.components.menu.focus_connections(Some(&name));
+  }
+
   pub async fn run(&mut self, driver: Driver, args: Cli) -> Result<()> {
     self.state.driver = driver;
-    let mut database: Box<dyn Database> = match driver {
-      Driver::Postgres => Box::new(database::PostgresDriver::new()),
-      Driver::MySql => Box::new(database::MySqlDriver::new()),
-      Driver::Sqlite => Box::new(database::SqliteDriver::new()),
-      #[cfg(feature = "oracle")]
-      Driver::Oracle => Box::new(database::OracleDriver::new()),
-      #[cfg(feature = "duckdb")]
-      Driver::DuckDb => Box::new(database::DuckDbDriver::new()),
-    };
+    let mut database: Box<dyn Database> = database_for_driver(driver);
     self.completion.set_builtin_functions(database.builtin_functions());
     let default_title = database.init(args.clone()).await?;
     let terminal_title = args.connection_name.clone().unwrap_or(default_title);
+    self.state.connection_name = args.connection_name.clone();
     self.state.connection_label = terminal_title.clone();
     tracing::Span::current().record("conn", terminal_title.as_str());
     let (action_tx, mut action_rx) = mpsc::unbounded_channel();
@@ -852,9 +1126,12 @@ impl App {
             }
           },
           tui::Event::Key(key) => {
-            if let Some(action) = self.keybinding_action(key) {
+            if let Some(action) = self.keybinding_action(key).cloned() {
+              if self.state.focus == Focus::Editor {
+                self.components.editor.commit_search_keep_cursor();
+              }
               log::info!("Got action: {action:?}");
-              action_tx.send(action.clone())?;
+              action_tx.send(action)?;
               event_consumed = true;
             } else if let Some(popup) = &mut self.popup
               && self.config.keybindings.contains_key(&self.state.focus)
@@ -875,8 +1152,8 @@ impl App {
                   action_tx.send(Action::Query(vec![query], true, true))?;
                   self.set_focus(Focus::Editor);
                 },
-                Some(PopUpPayload::SubmitQuery { query, bypass, buffer }) => {
-                  if buffer {
+                Some(PopUpPayload::SubmitQuery { query, bypass, buffer, wrap }) => {
+                  if buffer && wrap.is_none() {
                     let dialect = database::get_dialect(self.state.driver);
                     let statements = match crate::sql_script::split_script(&query, dialect.as_ref())
                     {
@@ -885,9 +1162,44 @@ impl App {
                       },
                       _ => vec![query],
                     };
+                    action_tx.send(crate::parameters::action_for_script(
+                      statements,
+                      bypass,
+                      self.state.driver,
+                    ))?;
+                    self.set_focus(Focus::Editor);
+                  } else {
+                    match wrap {
+                      None => {
+                        action_tx.send(crate::parameters::action_for_single_query(
+                          vec![query],
+                          bypass,
+                          self.state.driver,
+                        ))?;
+                      },
+                      Some(mode) => match wrap_explain(
+                        &query,
+                        self.state.driver,
+                        matches!(mode, ExplainWrapMode::Analyze),
+                      ) {
+                        ExplainWrap::Sql(sql) => {
+                          action_tx.send(Action::Query(vec![sql], false, bypass))?;
+                        },
+                        ExplainWrap::Unsupported(reason) => {
+                          self.log_explain_unsupported(&query, reason);
+                          action_tx.send(Action::ShowDataOutput)?;
+                        },
+                      },
+                    }
+                    self.set_focus(Focus::Editor);
+                  }
+                },
+                Some(PopUpPayload::SubmitParameters { statements, values, bypass, script }) => {
+                  self.last_parameter_values.extend(values);
+                  if script {
                     action_tx.send(Action::QueryScript { statements, confirmed: false, bypass })?;
                   } else {
-                    action_tx.send(Action::Query(vec![query], false, bypass))?;
+                    action_tx.send(Action::Query(statements, false, bypass))?;
                   }
                   self.set_focus(Focus::Editor);
                 },
@@ -895,9 +1207,17 @@ impl App {
                   action_tx.send(Action::QueryScript { statements, confirmed: true, bypass })?;
                   self.set_focus(Focus::Editor);
                 },
-                Some(PopUpPayload::ConfirmExport(confirmed)) => {
+                Some(PopUpPayload::ChooseExport { format, row_count, headers }) => {
+                  if crate::export::export_needs_confirm(row_count) {
+                    self.set_popup(Box::new(ConfirmExport::new(row_count, format, headers)));
+                  } else {
+                    action_tx.send(Action::ExportData(format, headers))?;
+                    self.set_popup(Box::new(Exporting::new()));
+                  }
+                },
+                Some(PopUpPayload::ConfirmExport { confirmed, format, headers }) => {
                   if confirmed {
-                    action_tx.send(Action::ExportData(ExportFormat::CSV))?;
+                    action_tx.send(Action::ExportData(format, headers))?;
                     self.set_popup(Box::new(Exporting::new()));
                   } else {
                     self.set_focus(Focus::Data);
@@ -910,12 +1230,59 @@ impl App {
                     self.set_focus(Focus::Data);
                   }
                 },
+                Some(PopUpPayload::SwitchWithPassword { name, password, save }) => {
+                  match connection_cli(&self.config, &name, Some(&password)) {
+                    Err(error) => {
+                      self.report_switch_failure(error);
+                    },
+                    Ok((driver, cli)) => {
+                      self
+                        .complete_connection_switch(
+                          &mut database,
+                          &mut tui,
+                          &action_tx,
+                          PendingSwitch {
+                            driver,
+                            cli,
+                            name,
+                            persist_password: save.then_some(&password),
+                          },
+                        )
+                        .await?;
+                    },
+                  }
+                },
                 Some(PopUpPayload::Cancel) => {
                   self.last_focused_component();
+                },
+                Some(PopUpPayload::Dispatch(action)) => {
+                  self.dispatch_from_palette(action, &action_tx)?;
                 },
                 Some(PopUpPayload::NamedFavorite(name, query_lines)) => {
                   self.state.favorites.add_entry(name, query_lines);
                   self.set_focus(Focus::Editor);
+                },
+                Some(PopUpPayload::SelectConsole(index)) => {
+                  action_tx.send(Action::SelectConsole(index))?;
+                  self.set_focus(Focus::Editor);
+                },
+                Some(PopUpPayload::NewConsole) => {
+                  action_tx.send(Action::NewConsole)?;
+                  self.set_focus(Focus::Editor);
+                },
+                Some(PopUpPayload::CloseConsole(index)) => {
+                  action_tx.send(Action::CloseConsole(index))?;
+                  self.set_focus(Focus::Editor);
+                },
+                Some(PopUpPayload::RenameConsole { index, current_name, names }) => {
+                  self.set_popup(Box::new(RenameConsole::new(index, current_name, names)));
+                },
+                Some(PopUpPayload::RenamedConsole { index, name }) => {
+                  action_tx.send(Action::RenameConsole { index, name })?;
+                  self.set_focus(Focus::Editor);
+                },
+                Some(PopUpPayload::ConsoleCapReached) => {
+                  self.log_console_cap(&action_tx);
                 },
                 Some(PopUpPayload::CommitTx) => {
                   let response = database.commit_tx().await?;
@@ -1002,27 +1369,14 @@ impl App {
             })?;
             self.last_frame_mouse_event = None;
           },
-          Action::FocusMenu => self.set_focus(Focus::Menu),
+          Action::FocusMenu => self.focus_menu(),
           Action::FocusEditor => self.set_focus(Focus::Editor),
           Action::FocusData => self.set_focus(Focus::Data),
           Action::FocusHistory => self.set_focus(Focus::History),
           Action::FocusFavorites => self.set_focus(Focus::Favorites),
-          Action::CycleFocusForwards => match self.state.focus {
-            Focus::Menu => self.set_focus(Focus::Editor),
-            Focus::Editor => self.set_focus(Focus::Data),
-            Focus::Data => self.set_focus(Focus::History),
-            Focus::History => self.set_focus(Focus::Favorites),
-            Focus::Favorites => self.set_focus(Focus::Menu),
-            Focus::PopUp => {},
-          },
-          Action::CycleFocusBackwards => match self.state.focus {
-            Focus::History => self.set_focus(Focus::Data),
-            Focus::Data => self.set_focus(Focus::Editor),
-            Focus::Editor => self.set_focus(Focus::Menu),
-            Focus::Menu => self.set_focus(Focus::Favorites),
-            Focus::Favorites => self.set_focus(Focus::History),
-            Focus::PopUp => {},
-          },
+          Action::FocusConnections => self.focus_named_connections(),
+          Action::CycleFocusForwards => self.cycle_focus_forwards(),
+          Action::CycleFocusBackwards => self.cycle_focus_backwards(),
           Action::IncreaseSectionSize => {
             self.resize_focused_section(SECTION_RESIZE_STEP);
           },
@@ -1032,9 +1386,26 @@ impl App {
           Action::ToggleDataFullscreen => {
             self.toggle_data_fullscreen();
           },
+          Action::ToggleSchema => self.toggle_schema(),
           Action::LoadMenu => {
             self.components.menu.set_table_list(None);
             self.completion.start_menu_load(database.as_ref())?;
+          },
+          Action::SwitchConnection(name) => match self.start_connection_switch(name) {
+            None => {},
+            Some(PreparedSwitch::NeedPassword { name, username }) => {
+              self.set_popup(Box::new(PasswordPrompt::new(name, username)));
+            },
+            Some(PreparedSwitch::Ready { driver, cli }) => {
+              self
+                .complete_connection_switch(
+                  &mut database,
+                  &mut tui,
+                  &action_tx,
+                  PendingSwitch { driver, cli, name: name.clone(), persist_password: None },
+                )
+                .await?;
+            },
           },
           Action::RequestFormatQuery { lines, generation } => {
             self.format_generation = Some(*generation);
@@ -1091,8 +1462,27 @@ impl App {
               },
             }
           },
-          Action::ShowExecuteChooser { options, bypass } => {
-            self.set_popup(Box::new(ExecuteChooser::new(options.clone(), *bypass)));
+          Action::ConsoleCapReached => {
+            self.log_console_cap(&action_tx);
+          },
+          Action::ShowExecuteChooser { options, bypass, wrap } => {
+            self.set_popup(Box::new(ExecuteChooser::new(options.clone(), *bypass, *wrap)));
+          },
+          Action::ExplainUnsupported { sql, reason } => {
+            self.log_explain_unsupported(sql, reason);
+            action_tx.send(Action::ShowDataOutput)?;
+          },
+          Action::ShowParameters { sql, bypass, script } => {
+            self.set_popup(Box::new(Parameters::new(
+              sql.clone(),
+              self.state.driver,
+              *bypass,
+              *script,
+              &self.last_parameter_values,
+            )));
+          },
+          Action::OpenConsoleChooser { names, selected } => {
+            self.set_popup(Box::new(ConsoleChooser::new(names.clone(), *selected)));
           },
           Action::Help => {
             if self.help_open {
@@ -1100,6 +1490,11 @@ impl App {
             } else if self.popup.is_none() {
               self.help_open = true;
               self.set_popup(Box::new(Help::new(self.last_focused_component, &self.config)));
+            }
+          },
+          Action::ShowCommandPalette => {
+            if self.popup.is_none() {
+              self.set_popup(Box::new(CommandPalette::new(&self.config)));
             }
           },
           Action::ShowDataOutput | Action::ShowDataResults => {},
@@ -1114,6 +1509,7 @@ impl App {
               break 'script_action;
             }
             self.add_to_history(statements.clone());
+            action_tx.send(Action::RecordConsoleLastRun(statements.join("\n")))?;
             if *bypass && !confirmed {
               self.set_popup(Box::new(ConfirmScript::new(
                 statements.clone(),
@@ -1123,7 +1519,7 @@ impl App {
               break 'script_action;
             }
             if !bypass && !confirmed {
-              match database::script_confirm_types(statements, driver) {
+              match database::script_confirm_types(statements, self.state.driver) {
                 Ok((true, types)) => {
                   self.set_popup(Box::new(ConfirmScript::new(statements.clone(), types, *bypass)));
                   break 'script_action;
@@ -1135,7 +1531,7 @@ impl App {
                 },
               }
             }
-            match database::script_execs(statements.clone(), *bypass, driver) {
+            match database::script_execs(statements.clone(), *bypass, self.state.driver) {
               Ok(execs) => {
                 self.state.execution_log.push(ExecutionLogLine::Separator(format!(
                   "--- buffer ({} statements) ---",
@@ -1165,6 +1561,7 @@ impl App {
               break 'query_action;
             }
             self.last_submitted_sql = query_string.clone();
+            action_tx.send(Action::RecordConsoleLastRun(query_string.clone()))?;
             self.add_to_history(query_lines.clone());
             if *bypass && !confirmed {
               log::warn!("Bypassing parser");
@@ -1173,7 +1570,9 @@ impl App {
             }
             let execution_info = match *bypass && *confirmed {
               true => Ok((ExecutionType::Normal, None)),
-              false => database::get_execution_type(query_string.clone(), *confirmed, driver),
+              false => {
+                database::get_execution_type(query_string.clone(), *confirmed, self.state.driver)
+              },
             };
             match execution_info {
               Ok((ExecutionType::Transaction, _)) => {
@@ -1218,44 +1617,26 @@ impl App {
             },
           },
           Action::MenuPreview(preview_type, target) => {
-            let preview_query = match preview_type {
-              MenuPreview::Rows => match target.kind {
-                MenuItemKind::Function => {
-                  "select 'Row preview is not available for functions' as message".to_owned()
-                },
-                _ => database.preview_rows_query(target.schema.as_str(), target.name.as_str()),
+            let preview_query = menu_preview_sql(database.as_ref(), preview_type, target);
+            for next in menu_preview_actions(preview_query) {
+              action_tx.send(next)?;
+            }
+          },
+          Action::NavigateToObject => {
+            match self.components.editor.object_at_cursor(self.state.driver) {
+              Some(object) if self.components.menu.select_object(&object) => {
+                self.set_focus(Focus::Menu);
               },
-              MenuPreview::Columns => {
-                database.preview_columns_query(target.schema.as_str(), target.name.as_str())
+              Some(object) => {
+                self.set_data_state(
+                  Some(Err(eyre!("No schema object named '{}'.", object.display()))),
+                  None,
+                );
               },
-              MenuPreview::Constraints => {
-                database.preview_constraints_query(target.schema.as_str(), target.name.as_str())
+              None => {
+                self.set_data_state(Some(Err(eyre!("No schema object under the caret."))), None);
               },
-              MenuPreview::Indexes => {
-                database.preview_indexes_query(target.schema.as_str(), target.name.as_str())
-              },
-              MenuPreview::Policies => {
-                database.preview_policies_query(target.schema.as_str(), target.name.as_str())
-              },
-              MenuPreview::Definition => match target.kind {
-                MenuItemKind::View { materialized } => database.preview_view_definition_query(
-                  target.schema.as_str(),
-                  target.name.as_str(),
-                  materialized,
-                ),
-                MenuItemKind::Function => database
-                  .preview_function_definition_query(target.schema.as_str(), target.name.as_str()),
-                MenuItemKind::Table => {
-                  "select 'Definition preview is only available for views' as message".to_owned()
-                },
-              },
-            };
-            action_tx.send(Action::QueryToEditor(
-              preview_query.clone().split('\n').map(|s| s.trim().to_string()).collect(),
-            ))?;
-            action_tx.send(Action::FocusEditor)?;
-            action_tx.send(Action::FocusMenu)?;
-            action_tx.send(Action::Query(vec![preview_query.clone()], false, false))?;
+            }
           },
 
           Action::RequestSaveFavorite(query_lines) => {
@@ -1287,7 +1668,7 @@ impl App {
             self.last_focused_component();
           },
           Action::RequestExportData(row_count) => {
-            self.set_popup(Box::new(ConfirmExport::new(*row_count)));
+            self.set_popup(Box::new(ExportChooser::new(*row_count)));
           },
           Action::ExportDataFinished => {
             self.set_focus(Focus::Data);
@@ -1341,20 +1722,26 @@ impl App {
       .direction(Direction::Vertical)
       .constraints([Constraint::Fill(1), Constraint::Length(1)])
       .split(f.area());
-    let root_layout = Layout::default()
-      .direction(Direction::Horizontal)
-      .constraints([
-        Constraint::Percentage(self.menu_width_percent),
-        Constraint::Percentage(100 - self.menu_width_percent),
-      ])
-      .split(hints_layout[0]);
+    let content = hints_layout[0];
+    let (menu_area, right_area) = if self.schema_hidden {
+      (Rect::new(content.x, content.y, 0, content.height), content)
+    } else {
+      let root_layout = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints([
+          Constraint::Percentage(self.menu_width_percent),
+          Constraint::Percentage(100 - self.menu_width_percent),
+        ])
+        .split(content);
+      (root_layout[0], root_layout[1])
+    };
     let right_layout = Layout::default()
       .direction(Direction::Vertical)
       .constraints([
         Constraint::Percentage(self.tabs_height_percent),
         Constraint::Percentage(100 - self.tabs_height_percent),
       ])
-      .split(root_layout[1]);
+      .split(right_area);
     let tabs_layout = Layout::default()
       .direction(Direction::Vertical)
       .constraints([Constraint::Length(1), Constraint::Fill(1)])
@@ -1366,11 +1753,11 @@ impl App {
       && !matches!(event.kind, MouseEventKind::Down(_))
     {
       let position = Position::new(event.column, event.row);
-      let menu_target = root_layout[0];
+      let menu_target = menu_area;
       let tabs_target = tabs_layout[0];
       let tab_content_target = tabs_layout[1];
       let data_target = right_layout[1];
-      if menu_target.contains(position) {
+      if !self.schema_hidden && menu_target.contains(position) {
         self.set_focus(Focus::Menu);
       } else if data_target.contains(position) {
         self.set_focus(Focus::Data);
@@ -1387,7 +1774,7 @@ impl App {
       }
     }
     let tabs = Tabs::new(self.query_tab_titles())
-      .highlight_style(Style::new().fg(self.state.focus.tab_color()).reversed())
+      .highlight_style(Style::new().fg(self.state.focus.tab_color(&self.state.theme)).reversed())
       .select(self.last_focused_tab.tab_index())
       .padding(QUERY_TAB_PADDING_LEFT, QUERY_TAB_PADDING_RIGHT)
       .divider(QUERY_TAB_DIVIDER);
@@ -1410,7 +1797,9 @@ impl App {
       Focus::Menu | Focus::Data | Focus::PopUp => (),
     };
 
-    self.components.menu.draw(f, root_layout[0], state).unwrap();
+    if !self.schema_hidden {
+      self.components.menu.draw(f, menu_area, state).unwrap();
+    }
     self.components.data.draw(f, right_layout[1], state).unwrap();
     self.render_hints(f, hints_layout[1]);
 
@@ -1433,6 +1822,11 @@ impl App {
     let left = compose_left(&self.state.connection_label, status.as_deref(), duration.as_deref());
     let result_tab_count =
       if self.state.focus == Focus::Data { self.components.data.result_tab_count() } else { 0 };
+    let search_prompt = if self.state.focus == Focus::Editor {
+      self.components.editor.search_prompt_text()
+    } else {
+      None
+    };
     let (_, actions) = footer_help_parts(
       &self.config,
       self.state.focus,
@@ -1440,6 +1834,7 @@ impl App {
       &self.state.connection_label,
       status.as_deref(),
       result_tab_count,
+      search_prompt,
     );
     let (show_left, actions, fallback) = fit_footer(&left, actions, area.width as usize);
     let mut spans = Vec::new();
@@ -1449,6 +1844,7 @@ impl App {
         status.as_deref(),
         duration.as_deref(),
         self.state.focus,
+        &self.state.theme,
       ));
       if !spans.is_empty() && !actions.is_empty() {
         spans.push(Span::raw(" │ "));
@@ -1457,7 +1853,7 @@ impl App {
     if fallback.ends_with('…') && actions.len() <= 1 && !show_left {
       spans = vec![Span::raw(fallback)];
     } else {
-      spans.extend(footer_action_spans(&actions));
+      spans.extend(footer_action_spans(&actions, &self.state.theme));
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
   }
@@ -1467,7 +1863,7 @@ impl App {
     let area = center(frame.area(), Constraint::Percentage(width), Constraint::Percentage(height));
     let block = Block::default()
       .borders(Borders::ALL)
-      .border_style(popup.border_style())
+      .border_style(popup.border_style(&self.state.theme))
       .title(Line::from(popup.get_title()).centered())
       .padding(Padding::uniform(1));
     let cta_percent = popup.cta_percent();
@@ -1490,6 +1886,52 @@ impl App {
   }
 }
 
+fn menu_preview_sql(
+  database: &dyn Database,
+  preview_type: &MenuPreview,
+  target: &MenuTarget,
+) -> String {
+  match preview_type {
+    MenuPreview::Rows => match target.kind {
+      MenuItemKind::Function => {
+        "select 'Row preview is not available for functions' as message".to_owned()
+      },
+      _ => database.preview_rows_query(target.schema.as_str(), target.name.as_str()),
+    },
+    MenuPreview::Columns => {
+      database.preview_columns_query(target.schema.as_str(), target.name.as_str())
+    },
+    MenuPreview::Constraints => {
+      database.preview_constraints_query(target.schema.as_str(), target.name.as_str())
+    },
+    MenuPreview::Indexes => {
+      database.preview_indexes_query(target.schema.as_str(), target.name.as_str())
+    },
+    MenuPreview::Policies => {
+      database.preview_policies_query(target.schema.as_str(), target.name.as_str())
+    },
+    MenuPreview::Definition => match target.kind {
+      MenuItemKind::View { materialized } => database.preview_view_definition_query(
+        target.schema.as_str(),
+        target.name.as_str(),
+        materialized,
+      ),
+      MenuItemKind::Function => {
+        database.preview_function_definition_query(target.schema.as_str(), target.name.as_str())
+      },
+      MenuItemKind::Table => {
+        database.preview_table_definition_query(target.schema.as_str(), target.name.as_str())
+      },
+    },
+  }
+}
+
+/// Schema inspect runs into Results and stays on the menu. It must not replace
+/// the query editor (`QueryToEditor` / `FocusEditor`).
+fn menu_preview_actions(sql: String) -> Vec<Action> {
+  vec![Action::FocusMenu, Action::Query(vec![sql], false, false)]
+}
+
 #[cfg(test)]
 mod tests {
   use pretty_assertions::assert_eq;
@@ -1498,6 +1940,7 @@ mod tests {
   use crate::components::app_state_with_focus;
   use crate::config::default_config_contents;
   use crate::database::{QueryResultsWithMetadata, ScriptProgress};
+  use crossterm::event::KeyCode;
 
   fn test_app(focus: Focus) -> App {
     let (completion, completion_client) = CompletionCoordinator::new();
@@ -1520,6 +1963,7 @@ mod tests {
       popup: None,
       completion,
       menu_width_percent: DEFAULT_MENU_WIDTH_PERCENT,
+      schema_hidden: false,
       tabs_height_percent: DEFAULT_TABS_HEIGHT_PERCENT,
       data_fullscreen_restore: None,
       format_generation: None,
@@ -1527,7 +1971,24 @@ mod tests {
       last_submitted_sql: String::new(),
       help_open: false,
       script_added_result_tab: false,
+      last_parameter_values: HashMap::new(),
     }
+  }
+
+  #[test]
+  fn menu_preview_does_not_replace_the_query_editor() {
+    let target =
+      MenuTarget { schema: "public".into(), name: "users".into(), kind: MenuItemKind::Table };
+    let sql = menu_preview_sql(&database::PostgresDriver::new(), &MenuPreview::Rows, &target);
+    let actions = menu_preview_actions(sql.clone());
+    assert!(actions.iter().all(|action| !matches!(action, Action::QueryToEditor(_))));
+    assert!(!actions.iter().any(|action| matches!(action, Action::FocusEditor)));
+    assert_eq!(actions, vec![Action::FocusMenu, Action::Query(vec![sql], false, false)]);
+
+    let definition =
+      menu_preview_sql(&database::PostgresDriver::new(), &MenuPreview::Definition, &target);
+    assert!(definition.to_ascii_lowercase().contains("create table"));
+    assert!(!definition.contains("only available for views"));
   }
 
   #[test]
@@ -1714,6 +2175,116 @@ mod tests {
     }
   }
 
+  fn query_pane_start(
+    app: &mut App,
+    terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>,
+    tx: &mpsc::UnboundedSender<Action>,
+  ) -> u16 {
+    terminal.draw(|f| app.draw_layout(f, tx.clone()).unwrap()).unwrap();
+    let buf = terminal.backend().buffer();
+    (0u16..100)
+      .find(|&x| buf.cell(Position::new(x, 1)).unwrap().symbol() == "┌")
+      .expect("query pane top border not found")
+  }
+
+  fn layout_text(
+    app: &mut App,
+    terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>,
+    tx: &mpsc::UnboundedSender<Action>,
+  ) -> String {
+    terminal.draw(|f| app.draw_layout(f, tx.clone()).unwrap()).unwrap();
+    terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect()
+  }
+
+  #[test]
+  fn hiding_schema_gives_query_the_full_width() {
+    use ratatui::{Terminal, backend::TestBackend};
+
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut app = test_app(Focus::Editor);
+    let mut terminal = Terminal::new(TestBackend::new(100, 42)).unwrap();
+    assert_eq!(query_pane_start(&mut app, &mut terminal, &tx), DEFAULT_MENU_WIDTH_PERCENT);
+    let shown = layout_text(&mut app, &mut terminal, &tx);
+    assert!(shown.contains("Tables"), "{shown}");
+
+    app.toggle_schema();
+    assert_eq!(app.state.focus, Focus::Editor);
+    assert_eq!(query_pane_start(&mut app, &mut terminal, &tx), 0);
+    let hidden = layout_text(&mut app, &mut terminal, &tx);
+    assert!(!hidden.contains("Tables"), "hidden Schema must not draw Tables: {hidden}");
+    assert_eq!(app.menu_width_percent, DEFAULT_MENU_WIDTH_PERCENT);
+  }
+
+  #[test]
+  fn focus_menu_after_hide_restores_schema_column() {
+    use ratatui::{Terminal, backend::TestBackend};
+
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut app = test_app(Focus::Editor);
+    let mut terminal = Terminal::new(TestBackend::new(100, 42)).unwrap();
+    app.toggle_schema();
+    assert_eq!(query_pane_start(&mut app, &mut terminal, &tx), 0);
+
+    app.focus_menu();
+    assert_eq!(app.state.focus, Focus::Menu);
+    assert!(!app.schema_hidden);
+    assert_eq!(query_pane_start(&mut app, &mut terminal, &tx), DEFAULT_MENU_WIDTH_PERCENT);
+    let shown = layout_text(&mut app, &mut terminal, &tx);
+    assert!(shown.contains("Tables"), "{shown}");
+  }
+
+  #[test]
+  fn tab_from_favorites_skips_hidden_schema() {
+    let mut app = test_app(Focus::Favorites);
+    app.toggle_schema();
+    assert_eq!(app.state.focus, Focus::Favorites);
+    app.cycle_focus_forwards();
+    assert_eq!(app.state.focus, Focus::Editor);
+    app.cycle_focus_backwards();
+    assert_eq!(app.state.focus, Focus::Favorites);
+  }
+
+  #[test]
+  fn toggle_schema_from_menu_returns_to_last_query_tab() {
+    let mut app = test_app(Focus::History);
+    app.set_focus(Focus::History);
+    app.set_focus(Focus::Menu);
+    app.toggle_schema();
+    assert!(app.schema_hidden);
+    assert_eq!(app.state.focus, Focus::History);
+  }
+
+  #[test]
+  fn data_fullscreen_does_not_unhide_schema() {
+    use ratatui::{Terminal, backend::TestBackend};
+
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut app = test_app(Focus::Data);
+    let mut terminal = Terminal::new(TestBackend::new(100, 42)).unwrap();
+    app.toggle_schema();
+    app.toggle_data_fullscreen();
+    assert!(app.schema_hidden);
+    assert_eq!(query_pane_start(&mut app, &mut terminal, &tx), 0);
+    app.toggle_data_fullscreen();
+    assert!(app.schema_hidden);
+    assert_eq!(query_pane_start(&mut app, &mut terminal, &tx), 0);
+  }
+
+  #[test]
+  fn custom_theme_focus_changes_focused_border() {
+    use ratatui::{Terminal, backend::TestBackend};
+
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut app = test_app(Focus::Menu);
+    app.config = toml::from_str("[theme]\nfocus = \"cyan\"\n").unwrap();
+    app.state.theme = app.config.theme;
+    let mut terminal = Terminal::new(TestBackend::new(100, 42)).unwrap();
+    terminal.draw(|f| app.draw_layout(f, tx).unwrap()).unwrap();
+    let buf = terminal.backend().buffer();
+    assert_eq!(buf.cell(Position::new(0, 0)).unwrap().fg, ratatui::style::Color::Cyan);
+    assert_ne!(buf.cell(Position::new(0, 0)).unwrap().fg, ratatui::style::Color::Green);
+  }
+
   #[test]
   fn default_config_preserves_editor_footer_hints() {
     let config: Config = toml::from_str(default_config_contents()).unwrap();
@@ -1730,15 +2301,44 @@ mod tests {
     assert!(text.contains("F6"));
     assert!(!text.contains("ALT + E"));
     assert!(text.contains("Buffer"));
+    assert!(!text.contains("F10"));
     assert!(text.contains("Help"));
+    assert!(!text.contains("Commands"), "compact footer must not grow the palette");
+    assert!(!text.contains("F11"), "compact footer must not grow Toggle Schema");
+    assert!(!text.contains("F3"));
     let abort = footer_help_text(&config, Focus::Editor, true, "", Some("NORMAL"));
     assert!(abort.contains("Abort"));
     assert!(!abort.contains("Abort") || abort.matches("Abort").count() == 1);
+    let menu = footer_help_text(&config, Focus::Menu, false, "", None);
+    assert!(menu.contains("Preview"));
+    assert!(menu.contains("DDL"));
+    assert!(menu.contains("ENTER"));
+    assert!(menu.contains("F4"));
+    assert!(menu.contains("Connections"));
+    assert!(!menu.contains("F3"));
     let results = footer_help_text(&config, Focus::Data, false, "", Some("Results"));
     assert!(results.contains("Output"));
+    assert!(results.contains("P Export"));
+    assert!(!results.contains("JSON"));
     let output = footer_help_text(&config, Focus::Data, false, "", Some("Output"));
     assert!(output.contains("Results"));
     assert!(output.contains("Clear"));
+    let search =
+      footer_help_text_with_search(&config, Focus::Editor, false, "", Some("/foo"), Some("foo"));
+    assert!(search.contains("/foo"));
+    assert!(search.contains("Search"));
+    assert!(search.contains("ESC"));
+    assert!(search.contains("Cancel"));
+    assert!(search.contains("F1"));
+    assert!(!search.contains("Current"));
+    assert!(!search.contains("? Help"));
+  }
+
+  #[test]
+  fn export_skips_hang_confirm_under_ten_thousand_rows() {
+    assert!(!crate::export::export_needs_confirm(1));
+    assert!(!crate::export::export_needs_confirm(9_999));
+    assert!(crate::export::export_needs_confirm(10_000));
   }
 
   #[test]
@@ -1784,6 +2384,28 @@ mod tests {
     assert!(!text.contains("f2"));
     let abort = footer_help_text(&config, Focus::Editor, true, "", None);
     assert!(abort.contains("Z") && abort.contains("Abort"));
+  }
+
+  #[test]
+  fn command_palette_enter_on_format_dispatches_to_app() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut app = test_app(Focus::Editor);
+    app.config = toml::from_str(default_config_contents()).unwrap();
+    let mut palette = CommandPalette::new(&app.config);
+    app.set_popup(Box::new(CommandPalette::new(&app.config)));
+    let mut state = app_state_with_focus(Focus::PopUp);
+    for c in ['f', 'o', 'r', 'm', 'a', 't'] {
+      palette.handle_key_events(KeyEvent::from(KeyCode::Char(c)), &mut state).unwrap();
+    }
+    let payload = palette.handle_key_events(KeyEvent::from(KeyCode::Enter), &mut state).unwrap();
+    let Some(PopUpPayload::Dispatch(action)) = payload else {
+      panic!("expected FormatQuery dispatch");
+    };
+    assert_eq!(action, Action::FormatQuery);
+    app.dispatch_from_palette(action, &tx).unwrap();
+    assert!(app.popup.is_none());
+    assert_eq!(app.state.focus, Focus::Editor);
+    assert_eq!(rx.try_recv(), Ok(Action::FormatQuery));
   }
 
   #[test]
@@ -2080,5 +2702,159 @@ mod tests {
     app.apply_script_progress(grid_progress("select 11", "eleven", 0, 1, true), &tx);
     assert_eq!(app.components.data.result_tab_count(), 10);
     assert!(drain_actions(&mut rx).contains(&Action::ShowDataResults));
+  }
+
+  fn named_db() -> crate::config::DatabaseConnection {
+    crate::config::DatabaseConnection {
+      driver: Driver::Sqlite,
+      connection: ConnectionString::Raw {
+        connection_string: "sqlite:///tmp/app.sqlite".to_owned(),
+      },
+      default: false,
+      enable_cleartext_plugin: None,
+    }
+  }
+
+  #[test]
+  fn switch_preflight_same_name_is_noop_even_when_busy() {
+    let mut app = test_app(Focus::Menu);
+    app.state.connection_name = Some("alpha".to_owned());
+    app.state.query_task_running = true;
+    assert_eq!(app.switch_preflight("alpha"), SwitchPreflight::NoOp);
+    assert_eq!(app.switch_preflight("zeta"), SwitchPreflight::Busy);
+    app.state.query_task_running = false;
+    assert_eq!(app.switch_preflight("zeta"), SwitchPreflight::Ready);
+  }
+
+  #[test]
+  fn successful_switch_clears_results_and_output_keeps_history() {
+    let mut app = test_app(Focus::Data);
+    app.config.db.insert("other".to_owned(), named_db());
+    app.set_data_state(Some(Ok(sample_grid("one"))), None);
+    app.state.execution_log.push(ExecutionLogLine::Separator("---".to_owned()));
+    app.add_to_history(vec!["select 1".to_owned()]);
+    app.apply_successful_switch(Driver::Sqlite, "other".to_owned(), &[]);
+    assert_eq!(app.components.data.result_tab_count(), 0);
+    assert!(app.state.execution_log.is_empty());
+    assert_eq!(app.state.history.len(), 1);
+    assert_eq!(app.state.connection_name.as_deref(), Some("other"));
+    assert_eq!(app.state.connection_label, "other");
+    assert_eq!(app.state.focus, Focus::Menu);
+    assert_eq!(app.state.driver, Driver::Sqlite);
+  }
+
+  fn rendered_results(app: &mut App) -> String {
+    use ratatui::{Terminal, backend::TestBackend};
+
+    let mut terminal = Terminal::new(TestBackend::new(80, 12)).unwrap();
+    terminal.draw(|f| app.components.data.draw(f, f.area(), &app.state).unwrap()).unwrap();
+    terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect()
+  }
+
+  fn structured_db() -> crate::config::DatabaseConnection {
+    crate::config::DatabaseConnection {
+      driver: Driver::Postgres,
+      connection: ConnectionString::Structured {
+        details: crate::config::StructuredConnection {
+          host: "localhost".to_owned(),
+          port: 5432,
+          database: "rainfrog".to_owned(),
+          username: "tester".to_owned(),
+        },
+      },
+      default: false,
+      enable_cleartext_plugin: None,
+    }
+  }
+
+  #[test]
+  fn busy_switch_overlays_abort_first_without_opening_a_password_prompt() {
+    let mut app = test_app(Focus::Menu);
+    app.state.connection_name = Some("alpha".to_owned());
+    app.state.query_task_running = true;
+    assert!(app.start_connection_switch("zeta").is_none());
+    assert!(app.popup.is_none());
+    let rendered = rendered_results(&mut app);
+    assert!(rendered.contains(BUSY_SWITCH_MESSAGE), "busy overlay missing: {rendered}");
+  }
+
+  #[test]
+  fn missing_profile_overlays_unknown_connection() {
+    let mut app = test_app(Focus::Menu);
+    assert!(app.start_connection_switch("ghost").is_none());
+    assert!(app.popup.is_none());
+    let rendered = rendered_results(&mut app);
+    assert!(
+      rendered.contains("Unknown connection 'ghost'"),
+      "missing-profile overlay missing: {rendered}"
+    );
+  }
+
+  #[test]
+  fn keychain_miss_returns_need_password_instead_of_overlaying() {
+    let mut app = test_app(Focus::Menu);
+    app.config.db.insert("rf-pr2-no-keychain".to_owned(), structured_db());
+    match app.start_connection_switch("rf-pr2-no-keychain") {
+      Some(PreparedSwitch::NeedPassword { name, username }) => {
+        assert_eq!(name, "rf-pr2-no-keychain");
+        assert_eq!(username, "tester");
+      },
+      Some(PreparedSwitch::Ready { .. }) => {
+        panic!("expected NeedPassword; keychain unexpectedly had rf-pr2-no-keychain")
+      },
+      None => panic!("expected NeedPassword; switch was refused or overlayed"),
+    }
+    assert!(app.popup.is_none());
+    let rendered = rendered_results(&mut app);
+    assert!(
+      !rendered.contains("Password not in keychain"),
+      "keychain miss must open a TUI prompt, not overlay: {rendered}"
+    );
+  }
+
+  #[test]
+  fn failed_switch_after_password_prompt_dismisses_the_popup() {
+    let mut app = test_app(Focus::Editor);
+    app.set_popup(Box::new(PasswordPrompt::new("zeta".to_owned(), "tester".to_owned())));
+    assert!(app.popup.is_some());
+    app.report_switch_failure(eyre!("connection refused"));
+    assert!(app.popup.is_none());
+    assert_eq!(app.state.focus, Focus::Menu);
+    let rendered = rendered_results(&mut app);
+    assert!(rendered.contains("connection refused"), "init-error overlay missing: {rendered}");
+  }
+
+  #[test]
+  fn f4_with_no_profiles_overlays_and_stays_on_the_current_pane() {
+    let mut app = test_app(Focus::Editor);
+    app.focus_named_connections();
+    assert_eq!(app.state.focus, Focus::Editor);
+    let rendered = rendered_results(&mut app);
+    assert!(rendered.contains(NO_CONNECTIONS_MESSAGE), "empty F4 overlay missing: {rendered}");
+  }
+
+  #[test]
+  fn f4_with_profiles_focuses_menu_connections() {
+    use crossterm::event::{KeyCode, KeyEvent};
+
+    let mut app = test_app(Focus::Editor);
+    app.config = toml::from_str(default_config_contents()).unwrap();
+    app.config.db.insert("alpha".to_owned(), named_db());
+    app.components.menu.register_config_handler(app.config.clone()).unwrap();
+    app.set_focus(Focus::Editor);
+    assert_eq!(
+      app.keybinding_action(KeyEvent::from(KeyCode::F(4))),
+      Some(&Action::FocusConnections)
+    );
+    app.focus_named_connections();
+    assert_eq!(app.state.focus, Focus::Menu);
+    assert!(app.components.menu.connections_focused(), "F4 should land on the Connections list");
+
+    app.toggle_schema();
+    assert!(app.schema_hidden);
+    app.focus_named_connections();
+    assert!(!app.schema_hidden, "F4 must unhide Schema so Connections is visible");
+    assert_eq!(app.state.focus, Focus::Menu);
+    assert!(app.components.menu.connections_focused());
   }
 }

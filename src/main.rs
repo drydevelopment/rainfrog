@@ -9,12 +9,16 @@ pub mod completion;
 pub mod components;
 pub mod config;
 pub mod database;
+pub mod explain;
+pub mod export;
 pub mod external_editor;
 pub mod focus;
 pub mod formatter;
 pub mod keyring;
+pub mod parameters;
 pub mod popups;
 pub mod sql_script;
+pub mod theme;
 pub mod tui;
 pub mod ui;
 pub mod utils;
@@ -27,7 +31,9 @@ use std::{
 };
 
 use clap::Parser;
-use cli::{Cli, CliCommand, Driver, extract_driver_from_url, prompt_for_database_selection};
+use cli::{
+  Cli, CliCommand, Driver, connection_cli, extract_driver_from_url, prompt_for_database_selection,
+};
 use color_eyre::eyre::Result;
 use config::{
   Config, ConnectionString, default_config_contents, existing_config_path, preferred_config_path,
@@ -91,19 +97,18 @@ fn resolve_driver(args: &mut Cli, config: &Config) -> Result<Driver> {
     },
     (None, false) => Ok(match prompt_for_database_selection(config)? {
       Some((conn, name)) => {
-        args.connection_name = Some(name.clone());
-        if !args.enable_cleartext_plugin {
-          args.enable_cleartext_plugin = conn.enable_cleartext_plugin.unwrap_or(false);
-        }
-        let url = match conn.connection {
-          ConnectionString::Raw { connection_string } => Ok(connection_string),
+        let password = match &conn.connection {
+          ConnectionString::Raw { .. } => None,
           ConnectionString::Structured { details } => {
-            let password = get_password(&name, &details.username, args.reenter_password)?;
-            details.connection_string(conn.driver, password)
+            Some(get_password(&name, &details.username, args.reenter_password)?)
           },
-        }?;
-
-        (conn.driver, Some(url))
+        };
+        let (driver, resolved) = connection_cli(config, &name, password.as_ref())?;
+        args.connection_name = resolved.connection_name;
+        if !args.enable_cleartext_plugin {
+          args.enable_cleartext_plugin = resolved.enable_cleartext_plugin;
+        }
+        (driver, resolved.connection_url)
       },
       None => (prompt_for_driver()?, None),
     }),

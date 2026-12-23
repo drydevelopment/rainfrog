@@ -7,7 +7,7 @@ use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 use ratatui::style::{Color, Modifier, Style};
 use serde::{Deserialize, de, de::Deserializer};
 
-use crate::{action::Action, cli::Driver, focus::Focus, keyring::Password};
+use crate::{action::Action, cli::Driver, focus::Focus, keyring::Password, theme::Theme};
 
 // percent encoding for passwords in connection strings
 const FRAGMENT: &AsciiSet = &CONTROLS
@@ -199,10 +199,12 @@ pub struct Config {
   pub db: HashMap<String, DatabaseConnection>,
   #[serde(default)]
   pub formatter: FormatterConfig,
+  #[serde(default)]
+  pub theme: Theme,
 }
 
 impl StructuredConnection {
-  pub fn connection_string(&self, driver: Driver, password: Password) -> Result<String> {
+  pub fn connection_string(&self, driver: Driver, password: &Password) -> Result<String> {
     let encoded_password = utf8_percent_encode(password.as_ref(), FRAGMENT);
     match driver {
       Driver::Postgres => Ok(format!(
@@ -359,6 +361,33 @@ impl KeyBindings {
       left.1.help_label().cmp(&right.1.help_label()).then(left.0.cmp(&right.0))
     });
     pairs
+  }
+
+  pub fn palette_entries(&self) -> Vec<(Action, String, String)> {
+    let mut entries = Vec::new();
+    for focus in
+      [Focus::Editor, Focus::Menu, Focus::Data, Focus::History, Focus::Favorites, Focus::PopUp]
+    {
+      for (_, action) in self.listed_bindings(focus) {
+        if !action.palette_eligible() {
+          continue;
+        }
+        if entries.iter().any(|(existing, _, _)| existing == &action) {
+          continue;
+        }
+        let hint = Self::preferred_palette_hint(self.hints_for_action(focus, &action));
+        entries.push((action.clone(), action.help_label(), hint));
+      }
+    }
+    entries.sort_by(|left, right| left.1.cmp(&right.1).then(left.2.cmp(&right.2)));
+    entries
+  }
+
+  fn preferred_palette_hint(mut hints: Vec<String>) -> String {
+    hints.sort_by(|left, right| {
+      palette_hint_rank(left).cmp(&palette_hint_rank(right)).then(left.cmp(right))
+    });
+    hints.into_iter().next().unwrap_or_default()
   }
 }
 
@@ -594,6 +623,17 @@ fn key_sequence_to_hint(key_sequence: &[KeyEvent]) -> String {
     .collect()
 }
 
+fn palette_hint_rank(hint: &str) -> u8 {
+  let inner = hint.strip_prefix('<').and_then(|hint| hint.strip_suffix('>')).unwrap_or(hint);
+  if inner.starts_with('f') && inner.len() > 1 && inner[1..].chars().all(|c| c.is_ascii_digit()) {
+    0
+  } else if inner.chars().count() == 1 {
+    1
+  } else {
+    2
+  }
+}
+
 pub fn parse_key_sequence(raw: &str) -> Result<Vec<KeyEvent>, String> {
   if raw.chars().filter(|c| *c == '>').count() != raw.chars().filter(|c| *c == '<').count() {
     return Err(format!("Unable to parse `{raw}`"));
@@ -694,7 +734,7 @@ fn process_color_string(color_str: &str) -> (String, Modifier) {
   (color, modifiers)
 }
 
-fn parse_color(s: &str) -> Option<Color> {
+pub(crate) fn parse_color(s: &str) -> Option<Color> {
   let s = s.trim_start();
   let s = s.trim_end();
   if s.contains("bright color") {
@@ -872,17 +912,74 @@ mod tests {
           "{chord} must not be a default pane jump in {focus:?}"
         );
       }
+      assert_eq!(
+        keymap.get(&parse_key_sequence("<F4>").unwrap()),
+        Some(&Action::FocusConnections),
+        "missing F4 Connections in {focus:?}"
+      );
     }
+    let popup = c.keybindings.get(&Focus::PopUp).unwrap();
+    assert_eq!(
+      popup.get(&parse_key_sequence("<F4>").unwrap()),
+      None,
+      "F4 must not leave a password popup"
+    );
     let editor = c.keybindings.get(&Focus::Editor).unwrap();
+    assert_eq!(editor.get(&parse_key_sequence("<F2>").unwrap()), Some(&Action::ShowConsoleChooser));
+    assert_eq!(editor.get(&parse_key_sequence("<F3>").unwrap()), Some(&Action::NavigateToObject));
+    assert_eq!(editor.get(&parse_key_sequence("<Ctrl-b>").unwrap()), None);
     assert_eq!(editor.get(&parse_key_sequence("<F5>").unwrap()), Some(&Action::SubmitEditorQuery));
     assert_eq!(
       editor.get(&parse_key_sequence("<Ctrl-enter>").unwrap()),
       Some(&Action::SubmitEditorQuery)
     );
+    assert_eq!(
+      editor.get(&parse_key_sequence("<F7>").unwrap()),
+      Some(&Action::SubmitEditorQueryBypassParser)
+    );
+    assert_eq!(editor.get(&parse_key_sequence("<F8>").unwrap()), Some(&Action::FormatQuery));
+    assert_eq!(editor.get(&parse_key_sequence("<F9>").unwrap()), Some(&Action::SubmitEditorBuffer));
+    assert_eq!(
+      editor.get(&parse_key_sequence("<F10>").unwrap()),
+      Some(&Action::ExplainEditorQuery)
+    );
+    assert_eq!(
+      editor.get(&parse_key_sequence("<Shift-F10>").unwrap()),
+      Some(&Action::ExplainAnalyzeEditorQuery)
+    );
     let data = c.keybindings.get(&Focus::Data).unwrap();
     assert_eq!(data.get(&parse_key_sequence("[").unwrap()), Some(&Action::PrevResultTab));
     assert_eq!(data.get(&parse_key_sequence("]").unwrap()), Some(&Action::NextResultTab));
     assert_eq!(data.get(&parse_key_sequence("x").unwrap()), Some(&Action::CloseResultTab));
+    for focus in [Focus::Menu, Focus::Editor, Focus::History, Focus::Data, Focus::Favorites] {
+      let keymap = c.keybindings.get(&focus).unwrap();
+      assert_eq!(
+        keymap.get(&parse_key_sequence(":").unwrap()),
+        Some(&Action::ShowCommandPalette),
+        ": must open Commands in {focus:?}"
+      );
+      assert_eq!(
+        keymap.get(&parse_key_sequence("<F11>").unwrap()),
+        Some(&Action::ToggleSchema),
+        "F11 must toggle Schema in {focus:?}"
+      );
+    }
+    assert_eq!(
+      c.keybindings.get(&Focus::PopUp).unwrap().get(&parse_key_sequence(":").unwrap()),
+      None
+    );
+    assert_eq!(
+      c.keybindings.get(&Focus::PopUp).unwrap().get(&parse_key_sequence("<F11>").unwrap()),
+      None
+    );
+  }
+
+  #[test]
+  fn palette_hint_rank_prefers_function_keys_then_single_glyphs() {
+    assert_eq!(palette_hint_rank("<f5>"), 0);
+    assert_eq!(palette_hint_rank("<?>"), 1);
+    assert_eq!(palette_hint_rank("<q>"), 1);
+    assert_eq!(palette_hint_rank("<ctrl+enter>"), 2);
   }
 
   #[test]

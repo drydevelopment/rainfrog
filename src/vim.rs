@@ -987,6 +987,138 @@ impl fmt::Display for Mode {
   }
 }
 
+#[derive(Clone)]
+struct SearchPrompt {
+  pattern: String,
+  origin: (usize, usize),
+}
+
+#[derive(Clone)]
+struct SearchPattern {
+  raw: String,
+  whole_ident: bool,
+}
+
+impl SearchPattern {
+  fn literal(raw: String) -> Self {
+    Self { raw, whole_ident: false }
+  }
+
+  fn whole_ident(raw: String) -> Self {
+    Self { raw, whole_ident: true }
+  }
+
+  fn len(&self) -> usize {
+    self.raw.chars().count()
+  }
+
+  fn smartcase(&self) -> bool {
+    !self.raw.chars().any(|c| c.is_uppercase())
+  }
+
+  fn starts_in_line(&self, line: &str) -> Vec<usize> {
+    let needle: Vec<char> = self.raw.chars().collect();
+    if needle.is_empty() {
+      return Vec::new();
+    }
+    let haystack: Vec<char> = line.chars().collect();
+    let ignore_case = self.smartcase();
+    let mut hits = Vec::new();
+    let mut i = 0;
+    while i + needle.len() <= haystack.len() {
+      let matched = haystack[i..i + needle.len()]
+        .iter()
+        .zip(needle.iter())
+        .all(|(a, b)| if ignore_case { a.eq_ignore_ascii_case(b) } else { a == b });
+      if matched {
+        let left_ok = i == 0 || !is_search_ident(haystack[i - 1]);
+        let right = i + needle.len();
+        let right_ok = right == haystack.len() || !is_search_ident(haystack[right]);
+        if !self.whole_ident || (left_ok && right_ok) {
+          hits.push(i);
+        }
+      }
+      i += 1;
+    }
+    hits
+  }
+}
+
+fn is_search_ident(c: char) -> bool {
+  c.is_ascii_alphanumeric() || c == '_'
+}
+
+fn ident_under_cursor(textarea: &TextArea<'_>) -> Option<String> {
+  let cursor = textarea.cursor();
+  let line = textarea.lines().get(cursor.0)?;
+  let chars: Vec<char> = line.chars().collect();
+  if chars.is_empty() {
+    return None;
+  }
+  let col = cursor.1.min(chars.len() - 1);
+  if !is_search_ident(chars[col]) {
+    return None;
+  }
+  let mut start = col;
+  while start > 0 && is_search_ident(chars[start - 1]) {
+    start -= 1;
+  }
+  let mut end = col + 1;
+  while end < chars.len() && is_search_ident(chars[end]) {
+    end += 1;
+  }
+  Some(chars[start..end].iter().collect())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SearchSpan {
+  pub row: usize,
+  pub start: usize,
+  pub end: usize,
+  pub current: bool,
+}
+
+fn search_matches(textarea: &TextArea<'_>, pattern: &SearchPattern) -> Vec<(usize, usize)> {
+  textarea
+    .lines()
+    .iter()
+    .enumerate()
+    .flat_map(|(row, line)| pattern.starts_in_line(line).into_iter().map(move |col| (row, col)))
+    .collect()
+}
+
+fn first_match_at_or_after(
+  matches: &[(usize, usize)],
+  origin: (usize, usize),
+) -> Option<(usize, usize)> {
+  matches.iter().copied().find(|&pos| pos >= origin).or_else(|| matches.first().copied())
+}
+
+fn step_search_match(
+  matches: &[(usize, usize)],
+  cursor: (usize, usize),
+  forward: bool,
+  count: usize,
+) -> Option<(usize, usize)> {
+  if matches.is_empty() {
+    return None;
+  }
+  let count = count.max(1);
+  if forward {
+    let start = matches.iter().position(|&pos| pos > cursor).unwrap_or(0);
+    Some(matches[(start + count - 1) % matches.len()])
+  } else {
+    let start = matches.iter().rposition(|&pos| pos < cursor).unwrap_or(matches.len() - 1);
+    let back = (count - 1) % matches.len();
+    Some(matches[(start + matches.len() - back) % matches.len()])
+  }
+}
+
+fn cursor_pos(textarea: &TextArea<'_>) -> (usize, usize) {
+  let cursor = textarea.cursor();
+  (cursor.0, cursor.1)
+}
+
 // How the Vim emulation state transitions
 pub enum Transition {
   Nop,
@@ -1007,6 +1139,8 @@ pub struct Vim {
   last_change: Option<LastChange>,
   last_visual: Option<LastVisual>,
   insert_session: Option<InsertSession>,
+  search_prompt: Option<SearchPrompt>,
+  last_search: Option<SearchPattern>,
 }
 
 impl Vim {
@@ -1022,6 +1156,8 @@ impl Vim {
       last_change: None,
       last_visual: None,
       insert_session: None,
+      search_prompt: None,
+      last_search: None,
     }
   }
 
@@ -1029,8 +1165,164 @@ impl Vim {
     Self { pending, ..self }
   }
 
+  /// App also binds `:` (Commands) and `?` (Help). Vim must consume them
+  /// when they are insert/replace text or a pending `f`/`t`/`F`/`T` target.
+  pub fn captures_app_char(&self, c: char) -> bool {
+    match c {
+      '?' => self.mode == Mode::Insert,
+      ':' => matches!(self.mode, Mode::Insert | Mode::Replace) || self.find_pending.is_some(),
+      _ => false,
+    }
+  }
+
   pub fn visual_line_row_range(&self, cursor_row: usize) -> (usize, usize) {
     (self.visual_line_anchor.min(cursor_row), self.visual_line_anchor.max(cursor_row))
+  }
+
+  pub fn is_searching(&self) -> bool {
+    self.search_prompt.is_some()
+  }
+
+  pub fn search_prompt_text(&self) -> Option<&str> {
+    self.search_prompt.as_ref().map(|prompt| prompt.pattern.as_str())
+  }
+
+  pub fn search_spans(&self, textarea: &TextArea<'_>) -> Vec<SearchSpan> {
+    let pattern = if let Some(prompt) = &self.search_prompt {
+      if prompt.pattern.is_empty() {
+        return Vec::new();
+      }
+      SearchPattern::literal(prompt.pattern.clone())
+    } else if let Some(last) = &self.last_search {
+      last.clone()
+    } else {
+      return Vec::new();
+    };
+    let len = pattern.len();
+    let cursor = cursor_pos(textarea);
+    search_matches(textarea, &pattern)
+      .into_iter()
+      .map(|(row, start)| {
+        let end = start + len;
+        let current = cursor.0 == row && cursor.1 >= start && cursor.1 < end;
+        SearchSpan { row, start, end, current }
+      })
+      .collect()
+  }
+
+  pub fn commit_search_keep_cursor(&mut self) {
+    if let Some(prompt) = self.search_prompt.take()
+      && !prompt.pattern.is_empty()
+    {
+      self.last_search = Some(SearchPattern::literal(prompt.pattern));
+    }
+    self.count = 0;
+  }
+
+  fn preview_search(&self, textarea: &mut TextArea<'_>) {
+    let Some(prompt) = &self.search_prompt else {
+      return;
+    };
+    if prompt.pattern.is_empty() {
+      jump_cursor(textarea, prompt.origin.0, prompt.origin.1);
+      return;
+    }
+    let pattern = SearchPattern::literal(prompt.pattern.clone());
+    let matches = search_matches(textarea, &pattern);
+    if let Some((row, col)) = first_match_at_or_after(&matches, prompt.origin) {
+      jump_cursor(textarea, row, col);
+    } else {
+      jump_cursor(textarea, prompt.origin.0, prompt.origin.1);
+    }
+  }
+
+  fn commit_search_prompt(&mut self, textarea: &mut TextArea<'_>) -> Transition {
+    let Some(prompt) = self.search_prompt.take() else {
+      return Transition::Nop;
+    };
+    self.count = 0;
+    if prompt.pattern.is_empty() {
+      if let Some(pattern) = self.last_search.clone() {
+        let matches = search_matches(textarea, &pattern);
+        if let Some((row, col)) = first_match_at_or_after(&matches, prompt.origin) {
+          jump_cursor(textarea, row, col);
+        }
+      }
+      return Transition::Nop;
+    }
+    self.last_search = Some(SearchPattern::literal(prompt.pattern));
+    Transition::Nop
+  }
+
+  fn cancel_search_prompt(&mut self, textarea: &mut TextArea<'_>) -> Transition {
+    if let Some(prompt) = self.search_prompt.take() {
+      jump_cursor(textarea, prompt.origin.0, prompt.origin.1);
+    }
+    self.count = 0;
+    Transition::Nop
+  }
+
+  fn handle_search_prompt(&mut self, input: Input, textarea: &mut TextArea<'_>) -> Transition {
+    match input {
+      Input { key: Key::Char(ch), ctrl: false, alt: false, .. } => {
+        if let Some(prompt) = &mut self.search_prompt {
+          prompt.pattern.push(ch);
+        }
+        self.preview_search(textarea);
+        Transition::Nop
+      },
+      Input { key: Key::Backspace, .. } => {
+        if let Some(prompt) = &mut self.search_prompt {
+          prompt.pattern.pop();
+        }
+        self.preview_search(textarea);
+        Transition::Nop
+      },
+      Input { key: Key::Char('w'), ctrl: true, alt: false, .. } => {
+        if let Some(prompt) = &mut self.search_prompt {
+          pop_recorded_word(&mut prompt.pattern);
+        }
+        self.preview_search(textarea);
+        Transition::Nop
+      },
+      Input { key: Key::Enter, ctrl: false, alt: false, .. } => self.commit_search_prompt(textarea),
+      Input { key: Key::Esc, .. } => self.cancel_search_prompt(textarea),
+      _ => Transition::Nop,
+    }
+  }
+
+  fn begin_search(&mut self, textarea: &TextArea<'_>) -> Transition {
+    self.count = 0;
+    self.pending = Input::default();
+    self.search_prompt =
+      Some(SearchPrompt { pattern: String::new(), origin: cursor_pos(textarea) });
+    Transition::Nop
+  }
+
+  fn repeat_search(&mut self, textarea: &mut TextArea<'_>, forward: bool) -> Transition {
+    let n = self.take_count();
+    let Some(pattern) = self.last_search.clone() else {
+      return Transition::Nop;
+    };
+    let matches = search_matches(textarea, &pattern);
+    if let Some((row, col)) = step_search_match(&matches, cursor_pos(textarea), forward, n) {
+      jump_cursor(textarea, row, col);
+    }
+    Transition::Nop
+  }
+
+  fn star_search(&mut self, textarea: &mut TextArea<'_>) -> Transition {
+    let n = self.take_count();
+    let Some(ident) = ident_under_cursor(textarea) else {
+      return Transition::Nop;
+    };
+    let pattern = SearchPattern::whole_ident(ident);
+    self.last_search = Some(pattern.clone());
+    let matches = search_matches(textarea, &pattern);
+    if let Some((row, col)) = step_search_match(&matches, cursor_pos(textarea), true, n) {
+      jump_cursor(textarea, row, col);
+    }
+    Transition::Nop
   }
 
   fn change_mode(&mut self, mode: Mode) -> Transition {
@@ -1341,6 +1633,9 @@ impl Vim {
     if input.key == Key::Null {
       return Transition::Nop;
     }
+    if self.search_prompt.is_some() {
+      return self.handle_search_prompt(input, textarea);
+    }
 
     match self.mode {
       Mode::Normal | Mode::Visual | Mode::VisualLine | Mode::Operator(_) => {
@@ -1493,6 +1788,26 @@ impl Vim {
           },
           Input { key: Key::Char('.'), ctrl: false, .. } if self.mode == Mode::Normal => {
             return self.replay_change(textarea);
+          },
+          Input { key: Key::Char('/'), ctrl: false, alt: false, .. }
+            if self.mode == Mode::Normal =>
+          {
+            return self.begin_search(textarea);
+          },
+          Input { key: Key::Char('n'), ctrl: false, alt: false, .. }
+            if self.mode == Mode::Normal =>
+          {
+            return self.repeat_search(textarea, true);
+          },
+          Input { key: Key::Char('N'), ctrl: false, alt: false, .. }
+            if self.mode == Mode::Normal =>
+          {
+            return self.repeat_search(textarea, false);
+          },
+          Input { key: Key::Char('*'), ctrl: false, alt: false, .. }
+            if self.mode == Mode::Normal =>
+          {
+            return self.star_search(textarea);
           },
           Input { key: Key::Char('^'), .. } => {
             let _ = self.take_count();
@@ -1983,6 +2298,10 @@ mod tests {
     Input { key: Key::Esc, ctrl: false, alt: false, shift: false }
   }
 
+  fn enter() -> Input {
+    Input { key: Key::Enter, ctrl: false, alt: false, shift: false }
+  }
+
   fn ctrl(c: char) -> Input {
     Input { key: Key::Char(c), ctrl: true, alt: false, shift: false }
   }
@@ -2437,6 +2756,18 @@ mod tests {
   }
 
   #[test]
+  fn find_pending_captures_colon_from_the_app_keymap() {
+    let mut vim = Vim::new(Mode::Normal);
+    assert!(!vim.captures_app_char(':'));
+    let mut textarea = TextArea::from(["id: uuid"]);
+    apply(&mut vim, &mut textarea, 'f');
+    assert!(vim.captures_app_char(':'), "f: must find a colon, not open Commands");
+    apply(&mut vim, &mut textarea, ':');
+    assert_eq!(textarea.cursor(), (0, 2));
+    assert!(!vim.captures_app_char(':'));
+  }
+
+  #[test]
   fn find_char_repeat_and_reverse() {
     let mut vim = Vim::new(Mode::Normal);
     let mut textarea = TextArea::from(["a, b, c"]);
@@ -2615,5 +2946,227 @@ mod tests {
     apply_keys(&mut vim, &mut textarea, "dd");
     apply(&mut vim, &mut textarea, '.');
     assert_eq!(textarea.lines(), &["c"]);
+  }
+
+  #[test]
+  fn slash_jumps_to_the_next_literal_match() {
+    let mut vim = Vim::new(Mode::Normal);
+    let mut textarea = TextArea::from(["select foo from foo"]);
+    apply_keys(&mut vim, &mut textarea, "/foo");
+    assert!(vim.is_searching());
+    assert_eq!(textarea.cursor(), (0, 7));
+    vim.transition(enter(), &mut textarea);
+    assert!(!vim.is_searching());
+    assert_eq!(textarea.cursor(), (0, 7));
+    apply(&mut vim, &mut textarea, 'n');
+    assert_eq!(textarea.cursor(), (0, 16));
+    apply(&mut vim, &mut textarea, 'n');
+    assert_eq!(textarea.cursor(), (0, 7));
+    apply(&mut vim, &mut textarea, 'N');
+    assert_eq!(textarea.cursor(), (0, 16));
+  }
+
+  #[test]
+  fn slash_esc_restores_origin_and_does_not_store_the_pattern() {
+    let mut vim = Vim::new(Mode::Normal);
+    let mut textarea = TextArea::from(["select foo from foo"]);
+    apply_keys(&mut vim, &mut textarea, "/foo");
+    assert_eq!(textarea.cursor(), (0, 7));
+    vim.transition(esc(), &mut textarea);
+    assert!(!vim.is_searching());
+    assert_eq!(textarea.cursor(), (0, 0));
+    apply(&mut vim, &mut textarea, 'n');
+    assert_eq!(textarea.cursor(), (0, 0));
+  }
+
+  #[test]
+  fn slash_esc_after_enter_keeps_last_pattern() {
+    let mut vim = Vim::new(Mode::Normal);
+    let mut textarea = TextArea::from(["select foo from foo"]);
+    apply_keys(&mut vim, &mut textarea, "/foo");
+    vim.transition(enter(), &mut textarea);
+    apply_keys(&mut vim, &mut textarea, "/bar");
+    vim.transition(esc(), &mut textarea);
+    apply(&mut vim, &mut textarea, 'n');
+    assert_eq!(textarea.cursor(), (0, 16));
+  }
+
+  #[test]
+  fn empty_slash_enter_repeats_last_pattern() {
+    let mut vim = Vim::new(Mode::Normal);
+    let mut textarea = TextArea::from(["select foo from foo"]);
+    apply_keys(&mut vim, &mut textarea, "/foo");
+    vim.transition(enter(), &mut textarea);
+    apply(&mut vim, &mut textarea, 'n');
+    assert_eq!(textarea.cursor(), (0, 16));
+    apply(&mut vim, &mut textarea, '/');
+    vim.transition(enter(), &mut textarea);
+    assert_eq!(textarea.cursor(), (0, 16));
+    apply(&mut vim, &mut textarea, 'n');
+    assert_eq!(textarea.cursor(), (0, 7));
+  }
+
+  #[test]
+  fn empty_slash_enter_without_last_pattern_is_a_noop() {
+    let mut vim = Vim::new(Mode::Normal);
+    let mut textarea = TextArea::from(["select foo"]);
+    apply(&mut vim, &mut textarea, '/');
+    vim.transition(enter(), &mut textarea);
+    assert!(!vim.is_searching());
+    assert_eq!(textarea.cursor(), (0, 0));
+    assert_eq!(textarea.lines(), &["select foo"]);
+  }
+
+  #[test]
+  fn search_is_literal_and_smartcase() {
+    let mut vim = Vim::new(Mode::Normal);
+    let mut textarea = TextArea::from(["select FOO from foo"]);
+    apply_keys(&mut vim, &mut textarea, "/foo");
+    vim.transition(enter(), &mut textarea);
+    assert_eq!(textarea.cursor(), (0, 7));
+    apply(&mut vim, &mut textarea, 'n');
+    assert_eq!(textarea.cursor(), (0, 16));
+
+    let mut vim = Vim::new(Mode::Normal);
+    let mut textarea = TextArea::from(["select FOO from foo"]);
+    apply_keys(&mut vim, &mut textarea, "/FOO");
+    vim.transition(enter(), &mut textarea);
+    assert_eq!(textarea.cursor(), (0, 7));
+    apply(&mut vim, &mut textarea, 'n');
+    assert_eq!(textarea.cursor(), (0, 7));
+  }
+
+  #[test]
+  fn counted_n_skips_matches() {
+    let mut vim = Vim::new(Mode::Normal);
+    let mut textarea = TextArea::from(["foo foo foo"]);
+    apply_keys(&mut vim, &mut textarea, "/foo");
+    vim.transition(enter(), &mut textarea);
+    assert_eq!(textarea.cursor(), (0, 0));
+    apply_keys(&mut vim, &mut textarea, "3n");
+    assert_eq!(textarea.cursor(), (0, 0));
+    apply_keys(&mut vim, &mut textarea, "2n");
+    assert_eq!(textarea.cursor(), (0, 8));
+  }
+
+  #[test]
+  fn n_without_a_pattern_does_not_insert() {
+    let mut vim = Vim::new(Mode::Normal);
+    let mut textarea = TextArea::from(["select 1"]);
+    apply(&mut vim, &mut textarea, 'n');
+    assert_eq!(vim.mode, Mode::Normal);
+    assert_eq!(textarea.lines(), &["select 1"]);
+    assert_eq!(textarea.cursor(), (0, 0));
+  }
+
+  #[test]
+  fn question_mark_during_search_is_a_pattern_character() {
+    let mut vim = Vim::new(Mode::Normal);
+    let mut textarea = TextArea::from(["select ? from t"]);
+    apply_keys(&mut vim, &mut textarea, "/?");
+    assert!(vim.is_searching());
+    assert_eq!(vim.search_prompt_text(), Some("?"));
+    assert_eq!(textarea.cursor(), (0, 7));
+    vim.transition(enter(), &mut textarea);
+    assert_eq!(textarea.cursor(), (0, 7));
+  }
+
+  #[test]
+  fn search_does_not_change_the_buffer() {
+    let mut vim = Vim::new(Mode::Normal);
+    let mut textarea = TextArea::from(["select foo"]);
+    apply_keys(&mut vim, &mut textarea, "/foo");
+    vim.transition(enter(), &mut textarea);
+    apply(&mut vim, &mut textarea, 'n');
+    assert_eq!(textarea.lines(), &["select foo"]);
+  }
+
+  #[test]
+  fn star_jumps_to_next_whole_ident_and_skips_partials() {
+    let mut vim = Vim::new(Mode::Normal);
+    let mut textarea = TextArea::from(["user_id, user, user_id"]);
+    apply(&mut vim, &mut textarea, '*');
+    assert_eq!(textarea.cursor(), (0, 15));
+    apply(&mut vim, &mut textarea, 'n');
+    assert_eq!(textarea.cursor(), (0, 0));
+    apply(&mut vim, &mut textarea, 'N');
+    assert_eq!(textarea.cursor(), (0, 15));
+    let spans = vim.search_spans(&textarea);
+    assert_eq!(
+      spans,
+      vec![
+        SearchSpan { row: 0, start: 0, end: 7, current: false },
+        SearchSpan { row: 0, start: 15, end: 22, current: true },
+      ]
+    );
+  }
+
+  #[test]
+  fn hash_stays_unbound() {
+    let mut vim = Vim::new(Mode::Normal);
+    let mut textarea = TextArea::from(["user_id user_id"]);
+    apply(&mut vim, &mut textarea, '*');
+    assert_eq!(textarea.cursor(), (0, 8));
+    apply(&mut vim, &mut textarea, '#');
+    assert_eq!(vim.mode, Mode::Normal);
+    assert_eq!(textarea.cursor(), (0, 8));
+    assert_eq!(textarea.lines(), &["user_id user_id"]);
+  }
+
+  #[test]
+  fn star_on_non_ident_is_a_noop() {
+    let mut vim = Vim::new(Mode::Normal);
+    let mut textarea = TextArea::from(["user_id, user"]);
+    textarea.move_cursor(CursorMove::Jump(0, 7));
+    apply(&mut vim, &mut textarea, '*');
+    assert_eq!(textarea.cursor(), (0, 7));
+    apply(&mut vim, &mut textarea, 'n');
+    assert_eq!(textarea.cursor(), (0, 7));
+  }
+
+  #[test]
+  fn counted_star_skips_matches() {
+    let mut vim = Vim::new(Mode::Normal);
+    let mut textarea = TextArea::from(["user_id user_id user_id"]);
+    apply_keys(&mut vim, &mut textarea, "3*");
+    assert_eq!(textarea.cursor(), (0, 0));
+  }
+
+  #[test]
+  fn slash_still_matches_inside_idents() {
+    let mut vim = Vim::new(Mode::Normal);
+    let mut textarea = TextArea::from(["user_id, user"]);
+    apply_keys(&mut vim, &mut textarea, "/user");
+    vim.transition(enter(), &mut textarea);
+    assert_eq!(textarea.cursor(), (0, 0));
+    apply(&mut vim, &mut textarea, 'n');
+    assert_eq!(textarea.cursor(), (0, 9));
+  }
+
+  #[test]
+  fn search_spans_mark_the_match_under_the_cursor() {
+    let mut vim = Vim::new(Mode::Normal);
+    let mut textarea = TextArea::from(["select foo from foo"]);
+    apply_keys(&mut vim, &mut textarea, "/foo");
+    vim.transition(enter(), &mut textarea);
+    assert_eq!(
+      vim.search_spans(&textarea),
+      vec![
+        SearchSpan { row: 0, start: 7, end: 10, current: true },
+        SearchSpan { row: 0, start: 16, end: 19, current: false },
+      ]
+    );
+  }
+
+  #[test]
+  fn ctrl_b_is_page_up_not_word_back() {
+    let mut vim = Vim::new(Mode::Normal);
+    let mut textarea = TextArea::from(["select users from t"]);
+    textarea.move_cursor(CursorMove::End);
+    let mut word_back = textarea.clone();
+    apply(&mut vim, &mut word_back, 'b');
+    vim.transition(ctrl('b'), &mut textarea);
+    assert_ne!(textarea.cursor(), word_back.cursor(), "Ctrl+b must stay PageUp, not Normal `b`");
+    assert_eq!(textarea.lines(), &["select users from t"]);
   }
 }
