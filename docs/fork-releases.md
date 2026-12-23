@@ -69,7 +69,7 @@ The first cut is a test-bed: `release/0.4.7-dry.1` already combines `#1`–`#6` 
 
 Do this only from a clean `main` that already contains the work you want in the cut.
 
-1. `git fetch origin upstream` and `git checkout main && git pull origin main`.
+1. `git fetch origin && git fetch upstream` and `git checkout main && git pull origin main`.
 2. Move `CHANGELOG.md` `## [Unreleased]` entries into a new `## [0.4.7-dry.N] - YYYY-MM-DD` section. Leave an empty Unreleased heading.
 3. `make fork-release version=0.4.7-dry.N`
 
@@ -82,7 +82,8 @@ Install from that tag with cargo or a local build (`rf` wrapper), not Homebrew�
 After each fork cut, before the next epic, check whether `origin/main` is behind:
 
 ```sh
-git fetch origin upstream
+git fetch origin
+git fetch upstream
 git rev-list --left-right --count origin/main...upstream/main
 # left  = origin ahead
 # right = origin behind — merge only if this is > 0
@@ -131,4 +132,4 @@ Every real merge: `CHANGELOG.md` `[Unreleased]` **Changed** (“Merged upstream 
 - [ ] No `vX.Y.Z` tag pushed to origin
 - [ ] No `cargo publish`
 - [ ] No `make release`
-- [ ] After the cut: `git fetch origin upstream`; merge only if `origin/main` is behind (see Merging upstream later)
+- [ ] After the cut: `git fetch origin && git fetch upstream`; merge only if `origin/main` is behind (see Merging upstream later)
