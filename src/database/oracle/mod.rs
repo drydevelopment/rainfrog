@@ -548,6 +548,13 @@ impl Database for OracleDriver {
       function, schema
     )
   }
+
+  fn preview_table_definition_query(&self, schema: &str, table: &str) -> String {
+    format!(
+      "select dbms_metadata.get_ddl('TABLE', '{}', '{}') as definition from dual",
+      table, schema
+    )
+  }
 }
 
 fn spawn_query_task(
