@@ -10,7 +10,7 @@ Fork versions are `{upstream}-dry.N` (for example `0.4.7-dry.1`): fork cut `N` o
 
 ### Changed
 
-- Parameters overlay is opaque and compact; fragment hint is muted; focused field shows a caret ([#61](https://github.com/drydevelopment/rainfrog/pull/61)).
+- Parameters overlay is opaque and compact; fragment hint is muted; focused field shows a caret. Overlay fill uses `[theme] popup` (default black) ([#61](https://github.com/drydevelopment/rainfrog/pull/61)).
 
 ## [0.4.7-dry.7] - 2026-12-23
 

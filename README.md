@@ -734,6 +734,7 @@ omitted keys keep today's colors. there is no in-app picker.
 | `warn` | yellow | confirm popup, cancelled |
 | `list` | white | list popup frame |
 | `help` | gray | Help frame |
+| `popup` | black | overlay fill |
 
 <!-- TOC --><a name="exports"></a>
 ## exports

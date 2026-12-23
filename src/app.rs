@@ -8,7 +8,7 @@ use ratatui::{
   Frame,
   layout::{Constraint, Direction, Layout, Position},
   prelude::Rect,
-  style::{Color, Modifier, Style},
+  style::{Modifier, Style},
   text::{Line, Span},
   widgets::{Block, Borders, Clear, Padding, Paragraph, Tabs, Wrap},
 };
@@ -2153,7 +2153,7 @@ impl App {
     let block = Block::default()
       .borders(Borders::ALL)
       .border_style(popup.border_style(&self.state.theme))
-      .style(Style::default().bg(Color::Black))
+      .style(Style::default().bg(self.state.theme.popup))
       .title(Line::from(popup.get_title()).centered())
       .padding(Padding::uniform(1));
     let cta_percent = popup.cta_percent();
@@ -2704,6 +2704,7 @@ mod tests {
     use ratatui::{Terminal, backend::TestBackend};
 
     let mut app = test_app(Focus::Editor);
+    app.state.theme.popup = ratatui::style::Color::Cyan;
     app.set_popup(Box::new(Parameters::new(
       vec!["select $1".into()],
       Driver::Postgres,
@@ -2715,8 +2716,25 @@ mod tests {
     let (tx, _rx) = mpsc::unbounded_channel();
     terminal.draw(|f| app.draw_layout(f, tx).unwrap()).unwrap();
     let buf = terminal.backend().buffer();
-    let cell = buf.cell(Position::new(50, 11)).unwrap();
-    assert_eq!(cell.bg, Color::Black);
+    let rendered: String = buf.content.iter().map(|cell| cell.symbol()).collect();
+    assert!(rendered.contains("ENTER needs a value"));
+    assert!(rendered.contains("SQL fragments"));
+
+    let popup = app.popup.as_ref().expect("parameters overlay");
+    let area = center(
+      Rect::new(0, 0, 100, 24),
+      Constraint::Percentage(popup.area_percent().0),
+      popup.area_height(),
+    );
+    let inner = Block::default()
+      .borders(Borders::ALL)
+      .padding(ratatui::widgets::Padding::uniform(1))
+      .inner(area);
+    // Skip hint + field rows; the next CTA row is empty fill.
+    let hole = Position::new(inner.x + inner.width / 2, inner.y + 2);
+    let cell = buf.cell(hole).unwrap();
+    assert_eq!(cell.symbol(), " ");
+    assert_eq!(cell.bg, ratatui::style::Color::Cyan);
   }
 
   #[test]

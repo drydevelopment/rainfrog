@@ -19,6 +19,7 @@ pub struct Theme {
   pub warn: Color,
   pub list: Color,
   pub help: Color,
+  pub popup: Color,
 }
 
 impl Default for Theme {
@@ -37,6 +38,7 @@ impl Default for Theme {
       warn: Color::Yellow,
       list: Color::White,
       help: Color::Gray,
+      popup: Color::Black,
     }
   }
 }
@@ -62,6 +64,7 @@ struct ThemeFile {
   warn: Option<String>,
   list: Option<String>,
   help: Option<String>,
+  popup: Option<String>,
 }
 
 impl<'de> Deserialize<'de> for Theme {
@@ -82,6 +85,7 @@ impl<'de> Deserialize<'de> for Theme {
       warn: token(file.warn, defaults.warn),
       list: token(file.list, defaults.list),
       help: token(file.help, defaults.help),
+      popup: token(file.popup, defaults.popup),
     })
   }
 }
@@ -125,6 +129,7 @@ mod tests {
     assert_eq!(config.theme, Theme::default());
     assert_eq!(config.theme.focus, Color::Green);
     assert_eq!(config.theme.keyword, Color::Magenta);
+    assert_eq!(config.theme.popup, Color::Black);
   }
 
   #[test]
@@ -164,5 +169,18 @@ mod tests {
     .unwrap();
     assert_eq!(config.theme.focus, Color::Green);
     assert_ne!(config.theme.focus, Color::Indexed(2));
+  }
+
+  #[test]
+  fn override_popup_leaves_other_tokens() {
+    let config: Config = toml::from_str(
+      r#"
+        [theme]
+        popup = "cyan"
+      "#,
+    )
+    .unwrap();
+    assert_eq!(config.theme.popup, Color::Cyan);
+    assert_eq!(config.theme.focus, Color::Green);
   }
 }

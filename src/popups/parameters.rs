@@ -96,9 +96,21 @@ impl Parameters {
     let value = self.values.get(index).map(String::as_str).unwrap_or("");
     format!("{marker} {:<width$}  {value}", field, width = self.label_width())
   }
+
+  fn field_line(&self, index: usize) -> Line<'static> {
+    let style = if index == self.focused { Style::default() } else { Style::new().dim() };
+    let mut spans = vec![Span::styled(self.field_prefix(index), style)];
+    if index == self.focused {
+      spans.push(Span::styled(" ", Style::default().add_modifier(Modifier::REVERSED)));
+    }
+    Line::from(spans)
+  }
 }
 
 const FRAGMENT_HINT: &str = "SQL fragments: 'text', 42, NULL, now()";
+/// Borders (2) + padding (2) + hint (1) + actions (1) + two CTA rows so the
+/// field is not jammed against ENTER. Plus one row per placeholder.
+const PARAMETERS_CHROME_ROWS: u16 = 8;
 
 impl PopUp for Parameters {
   fn handle_key_events(
@@ -163,28 +175,21 @@ impl PopUp for Parameters {
     Ok(())
   }
 
-  fn get_cta_text(&self, _app_state: &crate::app::AppState) -> String {
-    let mut lines = vec![FRAGMENT_HINT.to_owned()];
-    for index in 0..self.fields.len() {
-      let mut line = self.field_prefix(index);
-      if index == self.focused {
-        line.push('|');
-      }
-      lines.push(line);
-    }
-    lines.join("\n")
+  fn get_cta_text(&self, app_state: &crate::app::AppState) -> String {
+    self
+      .get_cta(app_state)
+      .lines
+      .iter()
+      .map(|line| line.spans.iter().map(|span| span.content.as_ref()).collect::<String>())
+      .collect::<Vec<_>>()
+      .join("\n")
   }
 
   fn get_cta(&self, app_state: &crate::app::AppState) -> Text<'static> {
     let mut lines =
       vec![Line::from(Span::styled(FRAGMENT_HINT, Style::default().fg(app_state.theme.muted)))];
     for index in 0..self.fields.len() {
-      let style = if index == self.focused { Style::default() } else { Style::new().dim() };
-      let mut spans = vec![Span::styled(self.field_prefix(index), style)];
-      if index == self.focused {
-        spans.push(Span::styled(" ", Style::default().add_modifier(Modifier::REVERSED)));
-      }
-      lines.push(Line::from(spans));
+      lines.push(self.field_line(index));
     }
     Text::from(lines)
   }
@@ -205,12 +210,8 @@ impl PopUp for Parameters {
     PopUpKind::List
   }
 
-  fn area_percent(&self) -> (u16, u16) {
-    (50, 55)
-  }
-
   fn area_height(&self) -> Constraint {
-    Constraint::Length(8 + self.fields.len() as u16)
+    Constraint::Length(PARAMETERS_CHROME_ROWS + self.fields.len() as u16)
   }
 
   fn cta_percent(&self) -> u16 {
@@ -386,33 +387,22 @@ mod tests {
     assert!(lines.next().unwrap().starts_with("> $1"));
   }
 
+  fn line_has_caret(line: &Line) -> bool {
+    line.spans.iter().any(|span| span.style.add_modifier.contains(Modifier::REVERSED))
+  }
+
   #[test]
   fn focused_row_has_caret_and_tab_moves_it() {
     let mut parameters = popup();
     let mut state = app_state_with_focus(Focus::PopUp);
-    let text = parameters.get_cta_text(&state);
-    let mut lines = text.lines();
-    lines.next();
-    assert!(lines.next().unwrap().ends_with('|'));
-    assert!(!lines.next().unwrap().contains('|'));
+    let cta = parameters.get_cta(&state);
+    assert!(line_has_caret(&cta.lines[1]), "focused $1 should show a reversed caret");
+    assert!(!line_has_caret(&cta.lines[2]));
 
     parameters.handle_key_events(key(KeyCode::Tab), &mut state).unwrap();
-    let text = parameters.get_cta_text(&state);
-    let mut lines = text.lines();
-    lines.next();
-    assert!(!lines.next().unwrap().contains('|'));
-    assert!(lines.next().unwrap().ends_with('|'));
-
     let cta = parameters.get_cta(&state);
-    let focused = &cta.lines[2];
-    assert!(
-      focused.spans.iter().any(|span| span.style.add_modifier.contains(Modifier::REVERSED)),
-      "focused field should show a reversed caret"
-    );
-    let unfocused = &cta.lines[1];
-    assert!(
-      !unfocused.spans.iter().any(|span| span.style.add_modifier.contains(Modifier::REVERSED))
-    );
+    assert!(!line_has_caret(&cta.lines[1]));
+    assert!(line_has_caret(&cta.lines[2]), "Tab should move the reversed caret to :id");
   }
 
   #[test]
@@ -440,8 +430,10 @@ mod tests {
     assert_eq!(parameters.fields.len(), 1);
     assert_eq!(parameters.area_percent().0, 50);
     match parameters.area_height() {
-      Constraint::Length(rows) => assert_eq!(rows, 9),
-      other => panic!("expected Length(9), got {other:?}"),
+      Constraint::Length(rows) => {
+        assert_eq!(rows, PARAMETERS_CHROME_ROWS + 1);
+      },
+      other => panic!("expected Length, got {other:?}"),
     }
   }
 }
