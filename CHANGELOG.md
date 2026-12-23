@@ -8,6 +8,10 @@ Fork versions are `{upstream}-dry.N` (for example `0.4.7-dry.1`): fork cut `N` o
 
 ## [Unreleased]
 
+## [0.4.7-dry.6] - 2026-12-22
+
+Sixth drydevelopment cut, based on upstream 0.4.7. DataGrip-gap TUI: EXPLAIN, export, parameterized queries, scratch consoles, richer explorer, in-app connection switching, wrap-safe query-editor search, command palette, hide Schema, and `[theme]` tokens.
+
 ### Added
 
 - F10 explains the current statement; Shift+F10 runs EXPLAIN ANALYZE (existing write confirms still apply) ([#13](https://github.com/drydevelopment/rainfrog/issues/13)).
