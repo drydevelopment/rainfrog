@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use color_eyre::eyre::Result;
 use crossterm::event::KeyEvent;
-use ratatui::{style::Style, text::Text};
+use ratatui::{layout::Constraint, style::Style, text::Text};
 use sqlparser::ast::Statement;
 
 use crate::{
@@ -168,6 +168,10 @@ pub trait PopUp {
 
   fn area_percent(&self) -> (u16, u16) {
     (50, 50)
+  }
+
+  fn area_height(&self) -> Constraint {
+    Constraint::Percentage(self.area_percent().1)
   }
 
   fn cta_percent(&self) -> u16 {
