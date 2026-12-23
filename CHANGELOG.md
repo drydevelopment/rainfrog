@@ -8,6 +8,10 @@ Fork versions are `{upstream}-dry.N` (for example `0.4.7-dry.1`): fork cut `N` o
 
 ## [Unreleased]
 
+### Added
+
+- Prefer existing `~/.config/rainfrog` when `RAINFROG_CONFIG` is unset; `--version` prints the binary path ([#56](https://github.com/drydevelopment/rainfrog/pull/56)).
+
 ## [0.4.7-dry.6] - 2026-12-22
 
 Sixth drydevelopment cut, based on upstream 0.4.7. DataGrip-gap TUI: EXPLAIN, export, parameterized queries, scratch consoles, richer explorer, in-app connection switching, wrap-safe query-editor search, command palette, hide Schema, and `[theme]` tokens.
