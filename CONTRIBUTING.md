@@ -23,7 +23,9 @@ open an issue using the appropriate issue template.
 
 ## Pull requests
 
-the project no longer accepts external pull requests. if you would like to contribute, please open an issue and discuss your proposed changes with the maintainers.
+the parent project (`achristmascarl/rainfrog`) no longer accepts external pull requests. if you would like to contribute there, please open an issue and discuss your proposed changes with the maintainers.
+
+this fork (`drydevelopment/rainfrog`) takes internal PRs. create them with `gh pr create --repo drydevelopment/rainfrog` (stacked slices use `--base` of the parent branch). do not open them against `achristmascarl/rainfrog`.
 
 ### Formatting
 

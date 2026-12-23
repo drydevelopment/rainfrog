@@ -15,10 +15,6 @@ A tag like `v0.4.8` on this origin would look like an upstream release and can f
 
 PR CI (`.github/workflows/ci.yml`) is the quality bar only: Rustfmt, Clippy, and Test Suite on ubuntu-24.04 (`make ci`). It is not upstream's Docker / Windows / macOS / musl / android / ish matrix. `make ci-signoff` posts a `local-ci` commit status after a local pass. Merging `upstream/main` will likely conflict on `ci.yml`; keep the fork jobs.
 
-PR CI (`.github/workflows/ci.yml`) is the quality bar only: Rustfmt, Clippy, and Test Suite on ubuntu-24.04 (`make ci`). It is not upstream's Docker / Windows / macOS / musl / android / ish matrix. `make ci-signoff` posts a `local-ci` commit status after a local pass. Merging `upstream/main` will likely conflict on `ci.yml`; keep the fork jobs.
-
-PR CI (`.github/workflows/ci.yml`) is the quality bar only: Rustfmt, Clippy, and Test Suite on ubuntu-24.04 (`make ci`). It is not upstream's Docker / Windows / macOS / musl / android / ish matrix. `make ci-signoff` posts a `local-ci` commit status after a local pass. Merging `upstream/main` will likely conflict on `ci.yml`; keep the fork jobs.
-
 ## Version numbers
 
 | Kind | Example | Meaning |
@@ -73,7 +69,7 @@ The first cut is a test-bed: `release/0.4.7-dry.1` already combines `#1`–`#6` 
 
 Do this only from a clean `main` that already contains the work you want in the cut.
 
-1. `git fetch origin upstream` and `git checkout main && git pull origin main`.
+1. `git fetch origin && git fetch upstream` and `git checkout main && git pull origin main`.
 2. Move `CHANGELOG.md` `## [Unreleased]` entries into a new `## [0.4.7-dry.N] - YYYY-MM-DD` section. Leave an empty Unreleased heading.
 3. `make fork-release version=0.4.7-dry.N`
 
@@ -83,18 +79,49 @@ Install from that tag with cargo or a local build (`rf` wrapper), not Homebrew�
 
 ## Merging upstream later
 
-Upstream releases stay upstream. Bring them in with a merge, then cut a new fork version:
+After each fork cut, before the next epic, check whether `origin/main` is behind:
 
 ```sh
+git fetch origin
 git fetch upstream
-git checkout main
-git merge upstream/main
-# resolve conflicts; keep fork changelog, AGENTS.md, and -dry versioning
+git rev-list --left-right --count origin/main...upstream/main
+# left  = origin ahead
+# right = origin behind — merge only if this is > 0
 ```
 
-In `CHANGELOG.md` note the upstream version that landed. Set the next fork cut to `{new-upstream}-dry.1` (for example `0.4.8-dry.1`). Do not tag the merge commit as a bare `vX.Y.Z`.
+If origin is 0 behind, skip. Do not create an empty merge commit.
 
-If upstream and the fork both touched `src/vim.rs` or `Makefile`, prefer the fork’s release guards (`make release` refused, `make fork-release` present) and re-apply upstream intent on top.
+If behind, and no stacked product PRs are mid-landing, merge through a PR:
+
+```sh
+git checkout -b feat/upstream-sync origin/main
+git merge upstream/main
+# resolve conflicts per keep-ours below
+```
+
+`gh pr create --repo drydevelopment/rainfrog --base main`. Land with a **merge commit**. Never `git reset --hard` `origin/main` to upstream. Never rebase `origin/main` onto upstream. Never force-push `main`. Rebase only unmerged stacked feature branches onto the new `main` if they need it.
+
+### Keep-ours (intentional divergences)
+
+On conflict, keep the fork for:
+
+| Path | Keep |
+| --- | --- |
+| `.github/workflows/ci.yml` | Rustfmt, Clippy, Test Suite on ubuntu-24.04 only. Do not restore Docker / Windows / macOS / musl / android / ish. |
+| `Makefile` | `make release` refused on drydevelopment origin; `make fork-release` / `make ci` / `make ci-signoff` |
+| `.github/workflows/cd.yml` | GitHub Release binaries only; no cargo-publish / Docker Hub |
+| `Cargo.toml` | `publish = false` and `{upstream}-dry.N`. If upstream became `0.4.8`, note that the **next** cut is `0.4.8-dry.1`; do not bump in the merge PR. |
+| `CHANGELOG.md`, `AGENTS.md`, this file | Fork changelog, sacred-key pointer, this playbook |
+| `.config/rainfrog_config.toml` | Fork defaults (Alt+1–5, F5 / `Ctrl+Enter`, F8). Do not restore upstream `Ctrl+k` / `j` / `h` / `g` / `m` pane jumps. |
+| `.grok/`, epic/slice templates, changelog-reminder, `theme:*` labeler | Fork-only |
+
+Take upstream `src/` bugfixes and Cargo dep bumps that do not fight fork keys or the run model. If both sides edited `src/vim.rs` or `Makefile`, keep the fork release guards and re-apply upstream intent.
+
+Sacred keys live in [AGENTS.md](../AGENTS.md). Do not copy them here.
+
+### Record
+
+Every real merge: `CHANGELOG.md` `[Unreleased]` **Changed** (“Merged upstream `vX.Y.Z` / SHA”) plus a short note in this section (conflicts, keep-ours files). Do not tag the merge as a bare `vX.Y.Z`. If upstream’s crate version is still `0.4.7`, keep `0.4.7-dry.N`. If it is `0.4.8`, the next fork cut is `0.4.8-dry.1`.
 
 ## Checklist
 
@@ -105,3 +132,4 @@ If upstream and the fork both touched `src/vim.rs` or `Makefile`, prefer the for
 - [ ] No `vX.Y.Z` tag pushed to origin
 - [ ] No `cargo publish`
 - [ ] No `make release`
+- [ ] After the cut: `git fetch origin && git fetch upstream`; merge only if `origin/main` is behind (see Merging upstream later)
