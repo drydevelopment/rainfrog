@@ -24,6 +24,7 @@ Fork versions are `{upstream}-dry.N` (for example `0.4.7-dry.1`): fork cut `N` o
 - Query-editor search highlights matches (current green reversed; others underlined) and `*` jumps to the next whole ident.
 - Command palette on `:` (Normal / every pane). Type to filter, Enter runs the action. Insert `:` still types a colon.
 - Hide Schema with F11; Alt+1 restores.
+- Optional `[theme]` color tokens in `rainfrog_config.toml` (defaults match today’s colors).
 
 ### Changed
 

@@ -2,13 +2,10 @@ use std::collections::HashMap;
 
 use color_eyre::eyre::Result;
 use crossterm::event::KeyEvent;
-use ratatui::{
-  style::{Color, Style},
-  text::Text,
-};
+use ratatui::{style::Style, text::Text};
 use sqlparser::ast::Statement;
 
-use crate::{app::AppState, database::Rows, keyring::Password};
+use crate::{app::AppState, database::Rows, keyring::Password, theme::Theme};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PopUpKind {
@@ -132,12 +129,12 @@ pub trait PopUp {
     PopUpKind::Confirm
   }
 
-  fn border_style(&self) -> Style {
+  fn border_style(&self, theme: &Theme) -> Style {
     match self.kind() {
-      PopUpKind::Confirm => Style::default().fg(Color::Yellow),
-      PopUpKind::Danger => Style::default().fg(Color::Red),
-      PopUpKind::List => Style::default().fg(Color::White),
-      PopUpKind::Help => Style::default().fg(Color::Gray),
+      PopUpKind::Confirm => Style::default().fg(theme.warn),
+      PopUpKind::Danger => Style::default().fg(theme.error),
+      PopUpKind::List => Style::default().fg(theme.list),
+      PopUpKind::Help => Style::default().fg(theme.help),
     }
   }
 

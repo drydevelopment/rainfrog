@@ -8,7 +8,7 @@ use ratatui::{
   Frame,
   layout::{Constraint, Direction, Layout, Position},
   prelude::Rect,
-  style::{Color, Modifier, Style},
+  style::{Modifier, Style},
   text::{Line, Span},
   widgets::{Block, Borders, Clear, Padding, Paragraph, Tabs, Wrap},
 };
@@ -44,6 +44,7 @@ use crate::{
     help::Help, name_favorite::NameFavorite, parameters::Parameters, password::PasswordPrompt,
     rename_console::RenameConsole,
   },
+  theme::Theme,
   tui,
   ui::center,
 };
@@ -180,6 +181,7 @@ pub struct AppState {
   pub execution_log: Vec<ExecutionLogLine>,
   /// 1-based current statement and total while a buffer script is running.
   pub script_progress: Option<(usize, usize)>,
+  pub theme: Theme,
 }
 
 pub struct Components<'a> {
@@ -478,6 +480,7 @@ fn footer_left_spans(
   status: Option<&str>,
   duration: Option<&str>,
   focus: Focus,
+  theme: &Theme,
 ) -> Vec<Span<'static>> {
   let mut spans = Vec::new();
   let mut first = true;
@@ -499,7 +502,7 @@ fn footer_left_spans(
         &mut spans,
         Span::styled(
           mode.to_owned(),
-          Style::new().fg(Color::Green).add_modifier(Modifier::REVERSED),
+          Style::new().fg(theme.focus).add_modifier(Modifier::REVERSED),
         ),
         &mut first,
       );
@@ -517,13 +520,13 @@ fn footer_left_spans(
   spans
 }
 
-fn footer_action_spans(actions: &[FooterAction]) -> Vec<Span<'static>> {
+fn footer_action_spans(actions: &[FooterAction], theme: &Theme) -> Vec<Span<'static>> {
   let mut spans = Vec::new();
   for (index, action) in actions.iter().enumerate() {
     if index > 0 {
       spans.push(Span::raw("  "));
     }
-    spans.push(Span::styled(action.keys.clone(), Style::new().fg(Color::Green)));
+    spans.push(Span::styled(action.keys.clone(), Style::new().fg(theme.focus)));
     spans.push(Span::styled(format!(" {}", action.label), Style::new().dim()));
   }
   spans
@@ -584,7 +587,6 @@ impl App {
       },
       should_quit: false,
       mouse_mode_override,
-      config,
       last_tick_key_events: Vec::new(),
       last_frame_mouse_event: None,
       state: AppState {
@@ -599,7 +601,9 @@ impl App {
         connection_name: None,
         execution_log: Vec::new(),
         script_progress: None,
+        theme: config.theme,
       },
+      config,
       last_focused_tab: Focus::Editor,
       last_focused_component: focus,
       popup: None,
@@ -1770,7 +1774,7 @@ impl App {
       }
     }
     let tabs = Tabs::new(self.query_tab_titles())
-      .highlight_style(Style::new().fg(self.state.focus.tab_color()).reversed())
+      .highlight_style(Style::new().fg(self.state.focus.tab_color(&self.state.theme)).reversed())
       .select(self.last_focused_tab.tab_index())
       .padding(QUERY_TAB_PADDING_LEFT, QUERY_TAB_PADDING_RIGHT)
       .divider(QUERY_TAB_DIVIDER);
@@ -1840,6 +1844,7 @@ impl App {
         status.as_deref(),
         duration.as_deref(),
         self.state.focus,
+        &self.state.theme,
       ));
       if !spans.is_empty() && !actions.is_empty() {
         spans.push(Span::raw(" │ "));
@@ -1848,7 +1853,7 @@ impl App {
     if fallback.ends_with('…') && actions.len() <= 1 && !show_left {
       spans = vec![Span::raw(fallback)];
     } else {
-      spans.extend(footer_action_spans(&actions));
+      spans.extend(footer_action_spans(&actions, &self.state.theme));
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
   }
@@ -1858,7 +1863,7 @@ impl App {
     let area = center(frame.area(), Constraint::Percentage(width), Constraint::Percentage(height));
     let block = Block::default()
       .borders(Borders::ALL)
-      .border_style(popup.border_style())
+      .border_style(popup.border_style(&self.state.theme))
       .title(Line::from(popup.get_title()).centered())
       .padding(Padding::uniform(1));
     let cta_percent = popup.cta_percent();
@@ -2263,6 +2268,21 @@ mod tests {
     app.toggle_data_fullscreen();
     assert!(app.schema_hidden);
     assert_eq!(query_pane_start(&mut app, &mut terminal, &tx), 0);
+  }
+
+  #[test]
+  fn custom_theme_focus_changes_focused_border() {
+    use ratatui::{Terminal, backend::TestBackend};
+
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut app = test_app(Focus::Menu);
+    app.config = toml::from_str("[theme]\nfocus = \"cyan\"\n").unwrap();
+    app.state.theme = app.config.theme;
+    let mut terminal = Terminal::new(TestBackend::new(100, 42)).unwrap();
+    terminal.draw(|f| app.draw_layout(f, tx).unwrap()).unwrap();
+    let buf = terminal.backend().buffer();
+    assert_eq!(buf.cell(Position::new(0, 0)).unwrap().fg, ratatui::style::Color::Cyan);
+    assert_ne!(buf.cell(Position::new(0, 0)).unwrap().fg, ratatui::style::Color::Green);
   }
 
   #[test]

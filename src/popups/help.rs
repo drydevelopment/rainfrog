@@ -216,6 +216,7 @@ fn help_lines(focus: Focus, config: &Config) -> Vec<String> {
     lines.push("  j/k move by line; J joins; p pastes after, P before".to_owned());
     lines.push("  / n N  literal search (smartcase); * next ident. ? is Help.".to_owned());
     lines.push("  Insert: ESC normal. F1 opens Help (`?` inserts a question mark).".to_owned());
+    lines.push("  Insert `:` types a colon (`::int`, `:id`).".to_owned());
   }
   if focus == Focus::Menu {
     ensure_section(&mut lines, "Preview");
@@ -235,6 +236,9 @@ fn help_lines(focus: Focus, config: &Config) -> Vec<String> {
       .push("  P  CSV or JSON of the selected grid; h in the chooser toggles headers".to_owned());
     lines.push("  Hang confirm only at 10,000+ rows. y/Y still copy to the clipboard.".to_owned());
   }
+  lines.push(String::new());
+  lines.push("Theme".to_owned());
+  lines.push("  Colors live in `[theme]` in rainfrog_config.toml.".to_owned());
   lines
 }
 
@@ -270,6 +274,10 @@ mod tests {
     assert!(!body.contains("SubmitEditorQuery"));
     assert!(!body.contains("ShowCommandPalette"));
     assert!(body.contains("Commands"));
+    assert!(body.contains("F11"));
+    assert!(body.contains("Toggle Schema"));
+    assert!(body.contains("[theme]"));
+    assert!(body.contains("Insert `:` types a colon"));
     assert!(!body.contains("SwitchConnection"));
     assert!(!body.contains("ExplainEditorQuery"));
     assert!(!body.contains("ExplainAnalyzeEditorQuery"));

@@ -29,6 +29,7 @@ use crate::{
   focus::Focus,
   formatter,
   sql_script::{self, ExecuteChoice},
+  theme::Theme,
   tui::Event,
   vim::{Mode, SearchSpan, Transition, Vim},
 };
@@ -904,8 +905,6 @@ impl<'a> Editor<'a> {
   }
 }
 
-const STATEMENT_BG: Color = Color::DarkGray;
-
 fn gutter_line_number(gutter: &str) -> Option<usize> {
   let digits: String = gutter.chars().filter(|c| c.is_ascii_digit()).collect();
   digits.parse().ok()
@@ -918,10 +917,11 @@ fn highlight_statement_rows(
   last_row: usize,
   gutter_width: u16,
   focused: bool,
+  theme: &Theme,
 ) {
-  let bg = STATEMENT_BG;
-  let number_fg = if focused { Color::Yellow } else { Color::Gray };
-  let bar_fg = if focused { Color::Green } else { Color::Gray };
+  let bg = theme.statement;
+  let number_fg = if focused { theme.line_number } else { Color::Gray };
+  let bar_fg = if focused { theme.focus } else { Color::Gray };
   let mut painting = false;
   for y in inner.y..inner.bottom() {
     let gutter: String =
@@ -946,7 +946,7 @@ fn highlight_statement_rows(
       if buf[(x, y)].symbol().chars().any(|c| c.is_ascii_digit()) {
         buf[(x, y)].set_fg(number_fg);
       } else {
-        buf[(x, y)].set_fg(Color::DarkGray);
+        buf[(x, y)].set_fg(theme.muted);
       }
     }
   }
@@ -1055,7 +1055,13 @@ fn classify_sql_line(line: &str, in_block_comment: &mut bool) -> Vec<SqlStyle> {
   out
 }
 
-fn highlight_sql_syntax(buf: &mut Buffer, inner: Rect, lines: &[String], gutter_width: u16) {
+fn highlight_sql_syntax(
+  buf: &mut Buffer,
+  inner: Rect,
+  lines: &[String],
+  gutter_width: u16,
+  theme: &Theme,
+) {
   let mut in_block_comment = false;
   let styles: Vec<Vec<SqlStyle>> =
     lines.iter().map(|line| classify_sql_line(line, &mut in_block_comment)).collect();
@@ -1083,16 +1089,16 @@ fn highlight_sql_syntax(buf: &mut Buffer, inner: Rect, lines: &[String], gutter_
       if let Some(style) = row_styles.get(char_index) {
         match style {
           SqlStyle::Comment => {
-            buf[(x, y)].set_fg(Color::DarkGray);
+            buf[(x, y)].set_fg(theme.muted);
           },
           SqlStyle::String => {
-            buf[(x, y)].set_fg(Color::Cyan);
+            buf[(x, y)].set_fg(theme.string);
           },
           SqlStyle::Number => {
-            buf[(x, y)].set_fg(Color::LightYellow);
+            buf[(x, y)].set_fg(theme.number);
           },
           SqlStyle::Keyword => {
-            buf[(x, y)].set_style(Style::default().fg(Color::Magenta).bold());
+            buf[(x, y)].set_style(Style::default().fg(theme.keyword).bold());
           },
           SqlStyle::Other => {},
         }
@@ -1108,6 +1114,7 @@ fn highlight_search_matches(
   lines: &[String],
   gutter_width: u16,
   spans: &[SearchSpan],
+  selection_bg: Color,
 ) {
   if spans.is_empty() {
     return;
@@ -1132,7 +1139,7 @@ fn highlight_search_matches(
         continue;
       }
       let width = symbol.chars().count().max(1);
-      if buf[(x, y)].bg != Color::LightBlue
+      if buf[(x, y)].bg != selection_bg
         && let Some(span) = spans
           .iter()
           .find(|span| span.row == row && char_index >= span.start && char_index < span.end)
@@ -1152,7 +1159,7 @@ fn editor_is_empty(textarea: &TextArea<'_>) -> bool {
   textarea.lines().iter().all(|line| line.is_empty())
 }
 
-fn paint_empty_editor_hint(buf: &mut Buffer, inner: Rect, gutter_width: u16) {
+fn paint_empty_editor_hint(buf: &mut Buffer, inner: Rect, gutter_width: u16, theme: &Theme) {
   let hint = "F5 Run current · F9 Run buffer · F8 Format";
   let y = inner.y;
   let start_x = inner.x.saturating_add(gutter_width);
@@ -1161,14 +1168,14 @@ fn paint_empty_editor_hint(buf: &mut Buffer, inner: Rect, gutter_width: u16) {
     if x >= inner.right() {
       break;
     }
-    buf[(x, y)].set_char(ch).set_fg(Color::DarkGray);
+    buf[(x, y)].set_char(ch).set_fg(theme.muted);
   }
 }
 
-fn extend_visual_line_highlight(buf: &mut Buffer, inner: Rect, select_style: Style) {
+fn extend_visual_line_highlight(buf: &mut Buffer, inner: Rect, select_style: Style, theme: &Theme) {
   let select_bg = match select_style.bg {
     Some(color) if color != Color::Reset => color,
-    _ => Color::LightBlue,
+    _ => theme.selection,
   };
   for y in inner.y..inner.bottom() {
     let first = (inner.x..inner.right())
@@ -1474,15 +1481,12 @@ impl Component for Editor<'_> {
     let visual_line = self.current().vim_state.mode == Mode::VisualLine;
     let insert_completion =
       focused && self.current().vim_state.mode == Mode::Insert && self.completion.is_visible();
+    let theme = &app_state.theme;
     let cursor_style = self.cursor_style;
     let line_number_style =
-      if focused { Style::default().fg(Color::Yellow) } else { Style::new().dim() };
+      if focused { Style::default().fg(theme.line_number) } else { Style::new().dim() };
 
-    let block = self.current().vim_state.mode.block().border_style(if focused {
-      Style::new().green()
-    } else {
-      Style::new().dim()
-    });
+    let block = self.current().vim_state.mode.block().border_style(theme.focused_border(focused));
     let inner = block.inner(area);
     let (text_area, highlight_inner) = if show_strip {
       f.render_widget(block, area);
@@ -1493,7 +1497,7 @@ impl Component for Editor<'_> {
       self.tab_strip = Some(chunks[0]);
       let titles: Vec<String> = self.consoles.iter().map(|console| console.name.clone()).collect();
       let tabs = Tabs::new(titles)
-        .highlight_style(Style::new().fg(Color::Green).reversed())
+        .highlight_style(Style::new().fg(theme.focus).reversed())
         .select(self.selected.min(self.consoles.len().saturating_sub(1)))
         .padding(CONSOLE_TAB_PADDING_LEFT, CONSOLE_TAB_PADDING_RIGHT)
         .divider(CONSOLE_TAB_DIVIDER);
@@ -1520,6 +1524,7 @@ impl Component for Editor<'_> {
       console.textarea.set_cursor_line_style(Style::default().not_underlined());
       console.textarea.set_hard_tab_indent(false);
       console.textarea.set_tab_length(2);
+      console.textarea.set_selection_style(Style::default().bg(theme.selection));
       f.render_widget(&console.textarea, text_area);
       gutter_width = console.textarea.lines().len().max(1).ilog10() as u16 + 3;
       selection_style = console.textarea.selection_style();
@@ -1533,14 +1538,29 @@ impl Component for Editor<'_> {
     };
 
     if visual_line {
-      extend_visual_line_highlight(f.buffer_mut(), highlight_inner, selection_style);
+      extend_visual_line_highlight(f.buffer_mut(), highlight_inner, selection_style, theme);
     } else if let Some((first, last)) = statement_rows {
-      highlight_statement_rows(f.buffer_mut(), highlight_inner, first, last, gutter_width, focused);
+      highlight_statement_rows(
+        f.buffer_mut(),
+        highlight_inner,
+        first,
+        last,
+        gutter_width,
+        focused,
+        theme,
+      );
     }
-    highlight_sql_syntax(f.buffer_mut(), highlight_inner, &lines, gutter_width);
-    highlight_search_matches(f.buffer_mut(), highlight_inner, &lines, gutter_width, &search_spans);
+    highlight_sql_syntax(f.buffer_mut(), highlight_inner, &lines, gutter_width, theme);
+    highlight_search_matches(
+      f.buffer_mut(),
+      highlight_inner,
+      &lines,
+      gutter_width,
+      &search_spans,
+      selection_style.bg.unwrap_or(theme.selection),
+    );
     if empty {
-      paint_empty_editor_hint(f.buffer_mut(), highlight_inner, gutter_width);
+      paint_empty_editor_hint(f.buffer_mut(), highlight_inner, gutter_width, theme);
     }
     if insert_completion {
       let gutter_width = lines.len().max(1).ilog10() as u16 + 3;
@@ -1688,6 +1708,36 @@ mod tests {
       found_last = true;
     }
     assert!(found_last, "second query line should be visible");
+  }
+
+  #[test]
+  fn visual_line_uses_theme_selection() {
+    let mut editor = Editor::new();
+    editor.current_mut().textarea = TextArea::from(["select 1;"]);
+    let mut state = app_state_with_focus(Focus::Editor);
+    state.theme.selection = Color::Cyan;
+    editor.transition_vim_state(char_input('V'), &state).unwrap();
+
+    let mut terminal = Terminal::new(TestBackend::new(40, 8)).unwrap();
+    terminal.draw(|frame| editor.draw(frame, frame.area(), &state).unwrap()).unwrap();
+
+    let buf = terminal.backend().buffer();
+    let mut highlighted_row = None;
+    for y in 0..buf.area.height {
+      let row: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
+      if row.contains("select 1;") {
+        highlighted_row = Some(y);
+        break;
+      }
+    }
+    let y = highlighted_row.expect("query line should be visible");
+    let selected: Vec<u16> =
+      (0..buf.area.width).filter(|&x| buf[(x, y)].bg == Color::Cyan).collect();
+    assert!(!selected.is_empty(), "visual-line should use [theme] selection");
+    assert!(
+      (0..buf.area.width).all(|x| buf[(x, y)].bg != Color::LightBlue),
+      "default LightBlue must not win over [theme] selection"
+    );
   }
 
   fn response(candidates: &[&str]) -> CompletionResponse {
@@ -2332,7 +2382,7 @@ mod tests {
     terminal.draw(|frame| editor.draw(frame, frame.area(), &state).unwrap()).unwrap();
 
     let buf = terminal.backend().buffer();
-    let highlight = STATEMENT_BG;
+    let highlight = crate::theme::Theme::default().statement;
     let mut found = false;
     for y in 0..buf.area.height {
       let row: String = (0..buf.area.width).map(|x| buf[(x, y)].symbol()).collect();
@@ -2373,6 +2423,7 @@ mod tests {
     assert!(rendered.contains("F5"), "empty editor should hint F5: {rendered}");
     assert!(rendered.contains("F9"), "empty editor should hint F9: {rendered}");
     assert!(rendered.contains("F8"), "empty editor should hint F8: {rendered}");
+    assert!(!rendered.contains("F11"), "empty-editor hint must not grow F11: {rendered}");
     assert!(!rendered.contains("F2"), "empty editor hint should not include F2: {rendered}");
     assert!(!rendered.contains("F3"), "F3 must stay off the 50-column hint: {rendered}");
     assert!(!rendered.contains("F4"), "empty editor hint must not include F4: {rendered}");

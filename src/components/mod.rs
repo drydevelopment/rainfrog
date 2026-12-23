@@ -41,6 +41,7 @@ pub(crate) fn app_state_with_focus(focus: crate::focus::Focus) -> AppState {
     connection_name: None,
     execution_log: Vec::new(),
     script_progress: None,
+    theme: crate::theme::Theme::default(),
   }
 }
 

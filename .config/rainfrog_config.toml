@@ -144,3 +144,8 @@ format_on_execute = false
 "<Ctrl-c>" = "Quit"
 "?" = "Help"
 "<F1>" = "Help"
+
+# optional color tokens. omitted keys keep today's defaults (green focus, magenta keywords, …).
+# [theme]
+# focus = "green"
+# keyword = "magenta"

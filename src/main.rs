@@ -18,6 +18,7 @@ pub mod keyring;
 pub mod parameters;
 pub mod popups;
 pub mod sql_script;
+pub mod theme;
 pub mod tui;
 pub mod ui;
 pub mod utils;

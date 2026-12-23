@@ -7,7 +7,7 @@ use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 use ratatui::style::{Color, Modifier, Style};
 use serde::{Deserialize, de, de::Deserializer};
 
-use crate::{action::Action, cli::Driver, focus::Focus, keyring::Password};
+use crate::{action::Action, cli::Driver, focus::Focus, keyring::Password, theme::Theme};
 
 // percent encoding for passwords in connection strings
 const FRAGMENT: &AsciiSet = &CONTROLS
@@ -199,6 +199,8 @@ pub struct Config {
   pub db: HashMap<String, DatabaseConnection>,
   #[serde(default)]
   pub formatter: FormatterConfig,
+  #[serde(default)]
+  pub theme: Theme,
 }
 
 impl StructuredConnection {
@@ -732,7 +734,7 @@ fn process_color_string(color_str: &str) -> (String, Modifier) {
   (color, modifiers)
 }
 
-fn parse_color(s: &str) -> Option<Color> {
+pub(crate) fn parse_color(s: &str) -> Option<Color> {
   let s = s.trim_start();
   let s = s.trim_end();
   if s.contains("bright color") {
