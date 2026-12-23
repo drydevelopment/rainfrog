@@ -956,9 +956,18 @@ mod tests {
         Some(&Action::ShowCommandPalette),
         ": must open Commands in {focus:?}"
       );
+      assert_eq!(
+        keymap.get(&parse_key_sequence("<F11>").unwrap()),
+        Some(&Action::ToggleSchema),
+        "F11 must toggle Schema in {focus:?}"
+      );
     }
     assert_eq!(
       c.keybindings.get(&Focus::PopUp).unwrap().get(&parse_key_sequence(":").unwrap()),
+      None
+    );
+    assert_eq!(
+      c.keybindings.get(&Focus::PopUp).unwrap().get(&parse_key_sequence("<F11>").unwrap()),
       None
     );
   }

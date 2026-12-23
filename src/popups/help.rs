@@ -120,6 +120,7 @@ fn help_group(action: &Action) -> &'static str {
     | Action::CycleFocusForwards
     | Action::CycleFocusBackwards
     | Action::ToggleDataFullscreen
+    | Action::ToggleSchema
     | Action::IncreaseSectionSize
     | Action::DecreaseSectionSize
     | Action::ShowCommandPalette => "Focus / layout",
