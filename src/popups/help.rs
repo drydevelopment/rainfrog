@@ -212,6 +212,7 @@ fn help_lines(focus: Focus, config: &Config) -> Vec<String> {
     lines.push("Vim".to_owned());
     lines.push("  h j k l  motions; w/b/e words; V visual-line; yy/dd/p yank/cut/put".to_owned());
     lines.push("  j/k move by line; J joins; p pastes after, P before".to_owned());
+    lines.push("  / n N  literal search (smartcase); * next ident. ? is Help.".to_owned());
     lines.push("  Insert: ESC normal. F1 opens Help (`?` inserts a question mark).".to_owned());
   }
   if focus == Focus::Menu {
@@ -317,6 +318,19 @@ mod tests {
     assert!(body.contains("ENTER"));
     assert!(!body.contains("SwitchConnection"));
     assert!(!body.contains("FocusConnections"));
+  }
+
+  #[test]
+  fn help_documents_query_editor_search() {
+    let config: Config = toml::from_str(default_config_contents()).unwrap();
+    let help = Help::new(Focus::Editor, &config);
+    let body = help.lines.join("\n");
+    assert!(body.contains("/ n N"));
+    assert!(body.contains("literal search (smartcase)"));
+    assert!(body.contains("F1 opens Help"));
+    assert!(body.contains("`?` inserts a question mark"));
+    assert!(!body.contains("set_search_pattern"));
+    assert!(!body.contains("NavigateToObject"));
   }
 
   #[test]
