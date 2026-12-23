@@ -7,6 +7,7 @@ This is the **drydevelopment** fork of [achristmascarl/rainfrog](https://github.
 - `origin` is `drydevelopment/rainfrog`. `upstream` is `achristmascarl/rainfrog`.
 - `gh` defaults to upstream (`remote.upstream.gh-resolved=base`). Create and view fork PRs with `--repo drydevelopment/rainfrog`.
 - Stacked feature PRs use `--base` of the parent branch, not `main`.
+- After each fork cut, `git fetch origin upstream` and merge `upstream/main` only if `origin/main` is behind. Never reset `main` to upstream. See [docs/fork-releases.md](docs/fork-releases.md).
 - Commit, push, and open PRs only when asked.
 - Disclose AI/LLM use in PR bodies (see `CONTRIBUTING.md`).
 
