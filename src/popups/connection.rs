@@ -103,6 +103,10 @@ impl ConnectionForm {
     self.original_name.is_some()
   }
 
+  fn is_toggle_field(&self) -> bool {
+    matches!(self.field(), Field::Driver | Field::Default)
+  }
+
   fn move_focus(&mut self, delta: isize) {
     let len = FIELDS.len() as isize;
     self.focused = (self.focused as isize + delta).rem_euclid(len) as usize;
@@ -317,13 +321,14 @@ impl PopUp for ConnectionForm {
         self.backspace();
         Ok(None)
       },
-      KeyCode::Char('t') if self.field() == Field::Driver || self.field() == Field::Default => {
-        match self.draft() {
-          Ok(draft) => Ok(Some(PopUpPayload::TestConnectionForm { draft })),
-          Err(message) => Ok(Some(PopUpPayload::Overlay(message))),
-        }
+      KeyCode::Char('t') if self.is_toggle_field() => match self.draft() {
+        Ok(draft) => Ok(Some(PopUpPayload::TestConnectionForm {
+          original_name: self.original_name.clone(),
+          draft,
+        })),
+        Err(message) => Ok(Some(PopUpPayload::Overlay(message))),
       },
-      KeyCode::Char('D') if self.is_edit() => {
+      KeyCode::Char('D') if self.is_edit() && self.is_toggle_field() => {
         self.phase = FormPhase::ConfirmDelete;
         Ok(None)
       },
@@ -506,7 +511,33 @@ mod tests {
     assert_eq!(form.field(), Field::Default);
     let payload = form.handle_key_events(key(KeyCode::Char('t')), &mut state).unwrap();
     match payload {
-      Some(PopUpPayload::TestConnectionForm { draft }) => assert_eq!(draft.name, "beta"),
+      Some(PopUpPayload::TestConnectionForm { original_name: None, draft }) => {
+        assert_eq!(draft.name, "beta")
+      },
+      _ => panic!("expected test"),
+    }
+  }
+
+  #[test]
+  fn t_on_edit_keeps_original_name() {
+    let draft = ConnectionDraft {
+      name: "alpha".into(),
+      driver: Driver::Postgres,
+      host: "localhost".into(),
+      port: 5432,
+      database: "db".into(),
+      username: "u".into(),
+      default: false,
+    };
+    let mut form = ConnectionForm::edit(draft, vec!["alpha".into()], None);
+    let mut state = app_state_with_focus(Focus::PopUp);
+    form.handle_key_events(key(KeyCode::Tab), &mut state).unwrap(); // Driver
+    let payload = form.handle_key_events(key(KeyCode::Char('t')), &mut state).unwrap();
+    match payload {
+      Some(PopUpPayload::TestConnectionForm { original_name, draft }) => {
+        assert_eq!(original_name.as_deref(), Some("alpha"));
+        assert_eq!(draft.name, "alpha");
+      },
       _ => panic!("expected test"),
     }
   }
@@ -532,6 +563,7 @@ mod tests {
     };
     let mut form = ConnectionForm::edit(draft, vec!["alpha".into()], None);
     let mut state = app_state_with_focus(Focus::PopUp);
+    form.handle_key_events(key(KeyCode::Tab), &mut state).unwrap(); // Driver
     form.handle_key_events(key(KeyCode::Char('D')), &mut state).unwrap();
     assert_eq!(form.phase, FormPhase::ConfirmDelete);
     let payload = form.handle_key_events(key(KeyCode::Char('Y')), &mut state).unwrap();
@@ -554,6 +586,7 @@ mod tests {
     };
     let mut form = ConnectionForm::edit(draft, vec!["alpha".into()], Some("alpha".into()));
     let mut state = app_state_with_focus(Focus::PopUp);
+    form.handle_key_events(key(KeyCode::Tab), &mut state).unwrap(); // Driver
     form.handle_key_events(key(KeyCode::Char('D')), &mut state).unwrap();
     let payload = form.handle_key_events(key(KeyCode::Char('Y')), &mut state).unwrap();
     match payload {
@@ -562,6 +595,24 @@ mod tests {
       },
       _ => panic!("expected overlay"),
     }
+  }
+
+  #[test]
+  fn shift_d_on_name_types_d() {
+    let draft = ConnectionDraft {
+      name: "alpha".into(),
+      driver: Driver::Postgres,
+      host: "localhost".into(),
+      port: 5432,
+      database: "db".into(),
+      username: "u".into(),
+      default: false,
+    };
+    let mut form = ConnectionForm::edit(draft, vec!["alpha".into()], None);
+    let mut state = app_state_with_focus(Focus::PopUp);
+    form.handle_key_events(key(KeyCode::Char('D')), &mut state).unwrap();
+    assert_eq!(form.phase, FormPhase::Fields);
+    assert_eq!(form.name, "alphaD");
   }
 
   #[test]

@@ -104,6 +104,7 @@ pub enum PopUpPayload {
     draft: ConnectionDraft,
   },
   TestConnectionForm {
+    original_name: Option<String>,
     draft: ConnectionDraft,
   },
   DeleteConnection {

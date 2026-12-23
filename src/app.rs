@@ -87,6 +87,12 @@ enum PreparedTest {
   NeedPassword { name: String, username: String },
 }
 
+#[derive(Clone, Debug)]
+struct PendingConnectionForm {
+  draft: ConnectionDraft,
+  original_name: Option<String>,
+}
+
 fn database_for_driver(driver: Driver) -> Box<dyn Database> {
   match driver {
     Driver::Postgres => Box::new(database::PostgresDriver::new()),
@@ -224,7 +230,7 @@ pub struct App {
   help_open: bool,
   script_added_result_tab: bool,
   last_parameter_values: HashMap<String, String>,
-  pending_connection_test: Option<ConnectionDraft>,
+  pending_connection_test: Option<PendingConnectionForm>,
 }
 
 pub(crate) fn format_footer_key_hint(hint: &str) -> String {
@@ -913,6 +919,26 @@ impl App {
     }
   }
 
+  fn restore_pending_connection_form(&mut self) {
+    let Some(pending) = self.pending_connection_test.take() else {
+      return;
+    };
+    self.set_popup(Box::new(ConnectionForm::with_original(
+      pending.draft,
+      pending.original_name,
+      self.profile_names(),
+      self.state.connection_name.clone(),
+    )));
+  }
+
+  fn dismiss_password_prompt(&mut self) {
+    if self.pending_connection_test.is_some() {
+      self.restore_pending_connection_form();
+    } else {
+      self.last_focused_component();
+    }
+  }
+
   fn dispatch_from_palette(
     &mut self,
     action: Action,
@@ -1049,7 +1075,12 @@ impl App {
     }
   }
 
-  fn start_draft_test(&mut self, draft: ConnectionDraft) -> Option<PreparedTest> {
+  fn start_draft_test(
+    &mut self,
+    original_name: Option<String>,
+    draft: ConnectionDraft,
+  ) -> Option<PreparedTest> {
+    self.pending_connection_test = None;
     match try_get_password(&draft.name, &draft.username) {
       Ok(Some(password)) => match connection_cli_from_draft(&draft, Some(&password)) {
         Ok((driver, cli)) => Some(PreparedTest::Ready { driver, cli, name: draft.name.clone() }),
@@ -1059,7 +1090,8 @@ impl App {
         },
       },
       Ok(None) => {
-        self.pending_connection_test = Some(draft.clone());
+        self.pending_connection_test =
+          Some(PendingConnectionForm { original_name, draft: draft.clone() });
         Some(PreparedTest::NeedPassword { name: draft.name.clone(), username: draft.username })
       },
       Err(error) => {
@@ -1331,8 +1363,8 @@ impl App {
             } else if let Some(popup) = &mut self.popup
               && self.config.keybindings.contains_key(&self.state.focus)
             {
-              // popup captures all inputs. if it returns a payload, that means
-              // it is finished and should be closed
+              // popup captures all inputs. Overlay leaves the popup open;
+              // other payloads replace it or dismiss it.
               let payload = popup.handle_key_events(key, &mut self.state)?;
               match payload {
                 Some(PopUpPayload::SetDataTable(result, statement)) => {
@@ -1448,15 +1480,16 @@ impl App {
                   }
                 },
                 Some(PopUpPayload::TestWithPassword { name, password, save }) => {
-                  let draft = self.pending_connection_test.take();
-                  let username = draft.as_ref().map(|draft| draft.username.clone()).or_else(|| {
-                    self.config.db.get(&name).and_then(|conn| match &conn.connection {
-                      ConnectionString::Structured { details } => Some(details.username.clone()),
-                      ConnectionString::Raw { .. } => None,
-                    })
-                  });
-                  let built = if let Some(ref draft) = draft {
-                    connection_cli_from_draft(draft, Some(&password))
+                  let pending = self.pending_connection_test.clone();
+                  let username =
+                    pending.as_ref().map(|pending| pending.draft.username.clone()).or_else(|| {
+                      self.config.db.get(&name).and_then(|conn| match &conn.connection {
+                        ConnectionString::Structured { details } => Some(details.username.clone()),
+                        ConnectionString::Raw { .. } => None,
+                      })
+                    });
+                  let built = if let Some(ref pending) = pending {
+                    connection_cli_from_draft(&pending.draft, Some(&password))
                   } else {
                     connection_cli(&self.config, &name, Some(&password))
                   };
@@ -1471,7 +1504,7 @@ impl App {
                       self.complete_connection_test(driver, cli, name, persist_pair).await?;
                     },
                   }
-                  self.last_focused_component();
+                  self.dismiss_password_prompt();
                 },
                 Some(PopUpPayload::Overlay(message)) => {
                   self.overlay_message(message);
@@ -1479,8 +1512,8 @@ impl App {
                 Some(PopUpPayload::SaveConnection { original_name, draft }) => {
                   self.save_connection_draft(original_name, draft)?;
                 },
-                Some(PopUpPayload::TestConnectionForm { draft }) => {
-                  match self.start_draft_test(draft) {
+                Some(PopUpPayload::TestConnectionForm { original_name, draft }) => {
+                  match self.start_draft_test(original_name, draft) {
                     None => {},
                     Some(PreparedTest::NeedPassword { name, username }) => {
                       self.set_popup(Box::new(PasswordPrompt::for_test(name, username)));
@@ -1494,7 +1527,7 @@ impl App {
                   self.delete_named_connection(&name)?;
                 },
                 Some(PopUpPayload::Cancel) => {
-                  self.last_focused_component();
+                  self.dismiss_password_prompt();
                 },
                 Some(PopUpPayload::Dispatch(action)) => {
                   self.dispatch_from_palette(action, &action_tx)?;
@@ -3135,5 +3168,71 @@ mod tests {
     assert!(!app.schema_hidden, "F4 must unhide Schema so Connections is visible");
     assert_eq!(app.state.focus, Focus::Menu);
     assert!(app.components.menu.connections_focused());
+  }
+
+  fn pending_form_draft(name: &str) -> ConnectionDraft {
+    ConnectionDraft {
+      name: name.to_owned(),
+      driver: Driver::Postgres,
+      host: "localhost".to_owned(),
+      port: 5432,
+      database: "rainfrog".to_owned(),
+      username: "doug".to_owned(),
+      default: false,
+    }
+  }
+
+  #[test]
+  fn start_draft_test_stores_the_form_when_keychain_misses() {
+    let mut app = test_app(Focus::Menu);
+    let draft = pending_form_draft("rf-pr2-form-no-keychain");
+    match app.start_draft_test(Some("alpha".to_owned()), draft.clone()) {
+      Some(PreparedTest::NeedPassword { name, username }) => {
+        assert_eq!(name, "rf-pr2-form-no-keychain");
+        assert_eq!(username, "doug");
+      },
+      Some(PreparedTest::Ready { .. }) => {
+        panic!("expected NeedPassword; keychain unexpectedly had rf-pr2-form-no-keychain")
+      },
+      None => panic!("expected NeedPassword; test was refused or overlayed"),
+    }
+    let pending = app.pending_connection_test.as_ref().expect("pending form");
+    assert_eq!(pending.original_name.as_deref(), Some("alpha"));
+    assert_eq!(pending.draft, draft);
+  }
+
+  #[test]
+  fn password_esc_restores_the_connection_form() {
+    let mut app = test_app(Focus::Menu);
+    app.pending_connection_test =
+      Some(PendingConnectionForm { draft: pending_form_draft("beta"), original_name: None });
+    app.set_popup(Box::new(PasswordPrompt::for_test("beta".to_owned(), "doug".to_owned())));
+    app.dismiss_password_prompt();
+    assert_eq!(app.state.focus, Focus::PopUp);
+    assert_eq!(app.popup.as_ref().map(|popup| popup.get_title()), Some(" Connection "));
+    assert!(app.pending_connection_test.is_none());
+  }
+
+  #[test]
+  fn password_esc_without_a_pending_form_returns_to_menu() {
+    let mut app = test_app(Focus::Menu);
+    app.set_popup(Box::new(PasswordPrompt::for_test("alpha".to_owned(), "tester".to_owned())));
+    app.dismiss_password_prompt();
+    assert_eq!(app.state.focus, Focus::Menu);
+    assert!(app.popup.is_none());
+  }
+
+  #[test]
+  fn password_test_restores_the_connection_form() {
+    let mut app = test_app(Focus::Menu);
+    app.pending_connection_test = Some(PendingConnectionForm {
+      draft: pending_form_draft("beta"),
+      original_name: Some("alpha".to_owned()),
+    });
+    app.set_popup(Box::new(PasswordPrompt::for_test("beta".to_owned(), "doug".to_owned())));
+    app.dismiss_password_prompt();
+    assert_eq!(app.state.focus, Focus::PopUp);
+    assert_eq!(app.popup.as_ref().map(|popup| popup.get_title()), Some(" Connection "));
+    assert!(app.pending_connection_test.is_none());
   }
 }

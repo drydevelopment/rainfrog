@@ -171,7 +171,7 @@ pub fn driver_toml_name(driver: Driver) -> &'static str {
   }
 }
 
-fn inline_db_row(draft: &ConnectionDraft) -> InlineTable {
+fn inline_db_row(draft: &ConnectionDraft, enable_cleartext_plugin: Option<bool>) -> InlineTable {
   let mut row = InlineTable::new();
   row.insert("host", Value::from(draft.host.as_str()));
   row.insert("driver", Value::from(driver_toml_name(draft.driver)));
@@ -181,7 +181,20 @@ fn inline_db_row(draft: &ConnectionDraft) -> InlineTable {
   if draft.default {
     row.insert("default", Value::from(true));
   }
+  if let Some(flag) = enable_cleartext_plugin {
+    row.insert("enable_cleartext_plugin", Value::from(flag));
+  }
   row
+}
+
+fn existing_cleartext_plugin(db: &toml_edit::Table, name: &str) -> Option<bool> {
+  match db.get(name)? {
+    Item::Value(Value::InlineTable(inline)) => {
+      inline.get("enable_cleartext_plugin").and_then(Value::as_bool)
+    },
+    Item::Table(table) => table.get("enable_cleartext_plugin").and_then(Item::as_bool),
+    _ => None,
+  }
 }
 
 fn clear_inline_default(item: &mut Item) {
@@ -207,6 +220,12 @@ pub fn patch_db_connection(
   if doc.get("db").is_none() {
     doc["db"] = Item::Table(toml_edit::Table::new());
   }
+  let keep_cleartext = {
+    let db = doc["db"].as_table().ok_or_else(|| eyre::eyre!("[db] is not a table"))?;
+    let lookup = original_name.unwrap_or(draft.name.as_str());
+    existing_cleartext_plugin(db, lookup)
+      .or_else(|| existing_cleartext_plugin(db, draft.name.as_str()))
+  };
   let db = doc["db"].as_table_mut().ok_or_else(|| eyre::eyre!("[db] is not a table"))?;
   if let Some(old) = original_name
     && old != draft.name
@@ -218,7 +237,7 @@ pub fn patch_db_connection(
       clear_inline_default(item);
     }
   }
-  db.insert(&draft.name, Item::Value(Value::InlineTable(inline_db_row(draft))));
+  db.insert(&draft.name, Item::Value(Value::InlineTable(inline_db_row(draft, keep_cleartext))));
   Ok(doc.to_string())
 }
 
@@ -408,6 +427,10 @@ impl StructuredConnection {
 
 impl Config {
   pub fn apply_connection_draft(&mut self, original_name: Option<&str>, draft: &ConnectionDraft) {
+    let keep_cleartext = original_name
+      .and_then(|old| self.db.get(old))
+      .or_else(|| self.db.get(&draft.name))
+      .and_then(|conn| conn.enable_cleartext_plugin);
     if let Some(old) = original_name
       && old != draft.name
     {
@@ -418,7 +441,9 @@ impl Config {
         conn.default = false;
       }
     }
-    self.db.insert(draft.name.clone(), draft.to_database_connection());
+    let mut conn = draft.to_database_connection();
+    conn.enable_cleartext_plugin = keep_cleartext;
+    self.db.insert(draft.name.clone(), conn);
   }
 
   pub fn remove_named_connection(&mut self, name: &str) {
@@ -1358,6 +1383,30 @@ beta = { host = "localhost", driver = "postgres", port = 5432, database = "b", u
     config.apply_connection_draft(Some("beta"), &sample_draft("gamma"));
     assert!(!config.db.contains_key("beta"));
     assert!(config.db.contains_key("gamma"));
+  }
+
+  #[test]
+  fn patch_db_connection_keeps_enable_cleartext_plugin() {
+    let toml = r#"
+[db]
+alpha = { host = "localhost", driver = "mysql", port = 3306, database = "a", username = "u", enable_cleartext_plugin = true }
+"#;
+    let mut draft = sample_draft("alpha");
+    draft.driver = Driver::MySql;
+    draft.port = 3306;
+    let next = patch_db_connection(toml, Some("alpha"), &draft).unwrap();
+    assert!(next.contains("enable_cleartext_plugin = true"), "{next}");
+  }
+
+  #[test]
+  fn apply_connection_draft_keeps_enable_cleartext_plugin() {
+    let mut config = Config::default();
+    let mut alpha = sample_draft("alpha");
+    alpha.driver = Driver::MySql;
+    config.apply_connection_draft(None, &alpha);
+    config.db.get_mut("alpha").unwrap().enable_cleartext_plugin = Some(true);
+    config.apply_connection_draft(Some("alpha"), &alpha);
+    assert_eq!(config.db["alpha"].enable_cleartext_plugin, Some(true));
   }
 
   #[test]
