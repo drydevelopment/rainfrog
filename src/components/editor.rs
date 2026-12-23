@@ -2427,6 +2427,7 @@ mod tests {
     assert!(!rendered.contains("F2"), "empty editor hint should not include F2: {rendered}");
     assert!(!rendered.contains("F3"), "F3 must stay off the 50-column hint: {rendered}");
     assert!(!rendered.contains("F4"), "empty editor hint must not include F4: {rendered}");
+    assert!(!rendered.contains("New"), "n/e/t stay off the empty-editor hint: {rendered}");
     assert!(
       !rendered.contains("Parameters"),
       "Parameters belongs in Help, not the empty-editor strip: {rendered}"

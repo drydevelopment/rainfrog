@@ -183,6 +183,9 @@ fn help_lines(focus: Focus, config: &Config) -> Vec<String> {
     lines.push("  F4  Jump to the Connections list".to_owned());
     lines.push("  H L  Move between Connections, Schema, and objects".to_owned());
     lines.push("  ENTER  Switch to the selected profile (current name is a no-op)".to_owned());
+    lines.push("  n  New Connection".to_owned());
+    lines.push("  e  Edit the selected profile".to_owned());
+    lines.push("  t  Test the selected profile (does not switch)".to_owned());
     lines.push("  Y  Copy the focused profile name".to_owned());
     lines.push("  R  Reload the catalog, not the connection".to_owned());
     lines.push("  /  Filter tables (ignored from Connections)".to_owned());
@@ -239,6 +242,13 @@ fn help_lines(focus: Focus, config: &Config) -> Vec<String> {
   lines.push(String::new());
   lines.push("Theme".to_owned());
   lines.push("  Colors live in `[theme]` in rainfrog_config.toml.".to_owned());
+  lines.push(String::new());
+  lines.push("Config".to_owned());
+  lines.push(
+    "  RAINFROG_CONFIG, then existing ~/.config/rainfrog/rainfrog_config.toml, else the platform directory."
+      .to_owned(),
+  );
+  lines.push("  rainfrog --version prints the resolved dirs and Binary path.".to_owned());
   lines
 }
 
@@ -278,7 +288,10 @@ mod tests {
     assert!(body.contains("Toggle Schema"));
     assert!(body.contains("[theme]"));
     assert!(body.contains("Insert `:` types a colon"));
+    assert!(body.contains("~/.config/rainfrog"));
+    assert!(body.contains("Binary path"));
     assert!(!body.contains("SwitchConnection"));
+    assert!(!body.contains("NewConnection"));
     assert!(!body.contains("ExplainEditorQuery"));
     assert!(!body.contains("ExplainAnalyzeEditorQuery"));
     assert!(!body.contains("src/vim.rs"));
@@ -328,8 +341,12 @@ mod tests {
     assert!(body.contains("Jump to the Connections list"));
     assert!(body.contains("H L"));
     assert!(body.contains("ENTER"));
+    assert!(body.contains("  n  New"));
+    assert!(body.contains("  e  Edit"));
+    assert!(body.contains("  t  Test"));
     assert!(!body.contains("SwitchConnection"));
     assert!(!body.contains("FocusConnections"));
+    assert!(!body.contains("NewConnection"));
   }
 
   #[test]
