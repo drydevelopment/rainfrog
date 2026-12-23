@@ -2148,11 +2148,12 @@ impl App {
   }
 
   fn render_popup(&self, frame: &mut Frame, popup: &dyn PopUp) {
-    let (width, height) = popup.area_percent();
-    let area = center(frame.area(), Constraint::Percentage(width), Constraint::Percentage(height));
+    let (width, _) = popup.area_percent();
+    let area = center(frame.area(), Constraint::Percentage(width), popup.area_height());
     let block = Block::default()
       .borders(Borders::ALL)
       .border_style(popup.border_style(&self.state.theme))
+      .style(Style::default().bg(self.state.theme.popup))
       .title(Line::from(popup.get_title()).centered())
       .padding(Padding::uniform(1));
     let cta_percent = popup.cta_percent();
@@ -2696,6 +2697,44 @@ mod tests {
     assert!(app.popup.is_none());
     assert_eq!(app.state.focus, Focus::Editor);
     assert_eq!(rx.try_recv(), Ok(Action::FormatQuery));
+  }
+
+  #[test]
+  fn popup_fill_is_opaque_black() {
+    use ratatui::{Terminal, backend::TestBackend};
+
+    let mut app = test_app(Focus::Editor);
+    app.state.theme.popup = ratatui::style::Color::Cyan;
+    app.set_popup(Box::new(Parameters::new(
+      vec!["select $1".into()],
+      Driver::Postgres,
+      false,
+      false,
+      &HashMap::new(),
+    )));
+    let mut terminal = Terminal::new(TestBackend::new(100, 24)).unwrap();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    terminal.draw(|f| app.draw_layout(f, tx).unwrap()).unwrap();
+    let buf = terminal.backend().buffer();
+    let rendered: String = buf.content.iter().map(|cell| cell.symbol()).collect();
+    assert!(rendered.contains("ENTER needs a value"));
+    assert!(rendered.contains("SQL fragments"));
+
+    let popup = app.popup.as_ref().expect("parameters overlay");
+    let area = center(
+      Rect::new(0, 0, 100, 24),
+      Constraint::Percentage(popup.area_percent().0),
+      popup.area_height(),
+    );
+    let inner = Block::default()
+      .borders(Borders::ALL)
+      .padding(ratatui::widgets::Padding::uniform(1))
+      .inner(area);
+    // Skip hint + field rows; the next CTA row is empty fill.
+    let hole = Position::new(inner.x + inner.width / 2, inner.y + 2);
+    let cell = buf.cell(hole).unwrap();
+    assert_eq!(cell.symbol(), " ");
+    assert_eq!(cell.bg, ratatui::style::Color::Cyan);
   }
 
   #[test]
