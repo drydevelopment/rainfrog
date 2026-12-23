@@ -5,7 +5,9 @@ use crossterm::event::KeyEvent;
 use ratatui::{style::Style, text::Text};
 use sqlparser::ast::Statement;
 
-use crate::{app::AppState, database::Rows, keyring::Password, theme::Theme};
+use crate::{
+  app::AppState, config::ConnectionDraft, database::Rows, keyring::Password, theme::Theme,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PopUpKind {
@@ -22,6 +24,7 @@ pub mod confirm_query;
 pub mod confirm_script;
 pub mod confirm_tx;
 pub mod confirm_yank;
+pub mod connection;
 pub mod consoles;
 pub mod execute_chooser;
 pub mod export_chooser;
@@ -89,6 +92,22 @@ pub enum PopUpPayload {
     name: String,
     password: Password,
     save: bool,
+  },
+  TestWithPassword {
+    name: String,
+    password: Password,
+    save: bool,
+  },
+  Overlay(String),
+  SaveConnection {
+    original_name: Option<String>,
+    draft: ConnectionDraft,
+  },
+  TestConnectionForm {
+    draft: ConnectionDraft,
+  },
+  DeleteConnection {
+    name: String,
   },
   Dispatch(crate::action::Action),
 }

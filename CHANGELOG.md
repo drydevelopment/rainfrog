@@ -11,6 +11,7 @@ Fork versions are `{upstream}-dry.N` (for example `0.4.7-dry.1`): fork cut `N` o
 ### Added
 
 - Prefer existing `~/.config/rainfrog` when `RAINFROG_CONFIG` is unset; `--version` prints the binary path ([#56](https://github.com/drydevelopment/rainfrog/pull/56)).
+- Add, edit, and test named `[db]` connections from Schema (`n` / `e` / `t`).
 
 ## [0.4.7-dry.6] - 2026-12-22
 

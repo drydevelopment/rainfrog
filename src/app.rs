@@ -19,7 +19,7 @@ use unicode_width::UnicodeWidthStr;
 
 use crate::{
   action::{Action, ExplainWrapMode, MenuItemKind, MenuPreview, MenuTarget},
-  cli::{Cli, Driver, connection_cli},
+  cli::{Cli, Driver, connection_cli, connection_cli_from_draft},
   completion::{CompletionCoordinator, CompletionDatabaseEvent},
   components::{
     Component, ComponentImpls,
@@ -29,7 +29,10 @@ use crate::{
     history::History,
     menu::{Menu, MenuComponent},
   },
-  config::{Config, ConnectionString, KeyBindings},
+  config::{
+    Config, ConnectionDraft, ConnectionString, KeyBindings, persist_db_connection,
+    persist_db_delete,
+  },
   database::{self, Database, DbTaskResult, ExecutionType, Rows},
   explain::{ExplainWrap, wrap_explain},
   external_editor,
@@ -39,10 +42,10 @@ use crate::{
   popups::{
     PopUp, PopUpPayload, command_palette::CommandPalette, confirm_bypass::ConfirmBypass,
     confirm_export::ConfirmExport, confirm_query::ConfirmQuery, confirm_script::ConfirmScript,
-    confirm_tx::ConfirmTx, confirm_yank::ConfirmYank, consoles::ConsoleChooser,
-    execute_chooser::ExecuteChooser, export_chooser::ExportChooser, exporting::Exporting,
-    help::Help, name_favorite::NameFavorite, parameters::Parameters, password::PasswordPrompt,
-    rename_console::RenameConsole,
+    confirm_tx::ConfirmTx, confirm_yank::ConfirmYank, connection::ConnectionForm,
+    consoles::ConsoleChooser, execute_chooser::ExecuteChooser, export_chooser::ExportChooser,
+    exporting::Exporting, help::Help, name_favorite::NameFavorite, parameters::Parameters,
+    password::PasswordPrompt, rename_console::RenameConsole,
   },
   theme::Theme,
   tui,
@@ -55,7 +58,8 @@ const MIN_SECTION_PERCENT: u16 = 10;
 const MAX_SECTION_PERCENT: u16 = 90;
 const SECTION_RESIZE_STEP: i16 = 5;
 const BUSY_SWITCH_MESSAGE: &str = "A query is running. Abort it first.";
-const NO_CONNECTIONS_MESSAGE: &str = "No named connections in config.";
+const RAW_CONNECTION_MESSAGE: &str = "Use rainfrog edit for this connection.";
+const CONNECTED_TO_PREFIX: &str = "Connected to ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SwitchPreflight {
@@ -75,6 +79,12 @@ struct PendingSwitch<'a> {
   cli: Cli,
   name: String,
   persist_password: Option<&'a Password>,
+}
+
+#[derive(Debug)]
+enum PreparedTest {
+  Ready { driver: Driver, cli: Cli, name: String },
+  NeedPassword { name: String, username: String },
 }
 
 fn database_for_driver(driver: Driver) -> Box<dyn Database> {
@@ -214,6 +224,7 @@ pub struct App {
   help_open: bool,
   script_added_result_tab: bool,
   last_parameter_values: HashMap<String, String>,
+  pending_connection_test: Option<ConnectionDraft>,
 }
 
 pub(crate) fn format_footer_key_hint(hint: &str) -> String {
@@ -618,6 +629,7 @@ impl App {
       help_open: false,
       script_added_result_tab: false,
       last_parameter_values: HashMap::new(),
+      pending_connection_test: None,
     })
   }
 
@@ -962,9 +974,192 @@ impl App {
     }
   }
 
+  fn overlay_message(&mut self, message: impl std::fmt::Display) {
+    self.set_data_state(Some(Err(eyre!("{message}"))), None);
+  }
+
+  fn profile_names(&self) -> Vec<String> {
+    let mut names: Vec<String> = self.config.db.keys().cloned().collect();
+    names.sort();
+    names
+  }
+
+  fn refresh_menu_config(&mut self) -> Result<()> {
+    self.components.menu.register_config_handler(self.config.clone())
+  }
+
+  fn open_new_connection(&mut self) {
+    self.set_popup(Box::new(ConnectionForm::new(
+      self.profile_names(),
+      self.state.connection_name.clone(),
+    )));
+  }
+
+  fn open_edit_connection(&mut self) {
+    let Some(name) = self.components.menu.focused_connection_name() else {
+      return;
+    };
+    let Some(conn) = self.config.db.get(&name) else {
+      self.overlay_message(format!("Unknown connection '{name}'"));
+      return;
+    };
+    match ConnectionDraft::from_named(&name, conn) {
+      Some(draft) => {
+        self.set_popup(Box::new(ConnectionForm::edit(
+          draft,
+          self.profile_names(),
+          self.state.connection_name.clone(),
+        )));
+      },
+      None => self.overlay_message(RAW_CONNECTION_MESSAGE),
+    }
+  }
+
+  fn start_named_test(&mut self, name: &str) -> Option<PreparedTest> {
+    self.pending_connection_test = None;
+    let Some(conn) = self.config.db.get(name) else {
+      self.overlay_message(format!("Unknown connection '{name}'"));
+      return None;
+    };
+    match &conn.connection {
+      ConnectionString::Raw { .. } => match connection_cli(&self.config, name, None) {
+        Ok((driver, cli)) => Some(PreparedTest::Ready { driver, cli, name: name.to_owned() }),
+        Err(error) => {
+          self.overlay_message(error);
+          None
+        },
+      },
+      ConnectionString::Structured { details } => match try_get_password(name, &details.username) {
+        Ok(Some(password)) => match connection_cli(&self.config, name, Some(&password)) {
+          Ok((driver, cli)) => Some(PreparedTest::Ready { driver, cli, name: name.to_owned() }),
+          Err(error) => {
+            self.overlay_message(error);
+            None
+          },
+        },
+        Ok(None) => Some(PreparedTest::NeedPassword {
+          name: name.to_owned(),
+          username: details.username.clone(),
+        }),
+        Err(error) => {
+          self.overlay_message(error);
+          None
+        },
+      },
+    }
+  }
+
+  fn start_draft_test(&mut self, draft: ConnectionDraft) -> Option<PreparedTest> {
+    match try_get_password(&draft.name, &draft.username) {
+      Ok(Some(password)) => match connection_cli_from_draft(&draft, Some(&password)) {
+        Ok((driver, cli)) => Some(PreparedTest::Ready { driver, cli, name: draft.name.clone() }),
+        Err(error) => {
+          self.overlay_message(error);
+          None
+        },
+      },
+      Ok(None) => {
+        self.pending_connection_test = Some(draft.clone());
+        Some(PreparedTest::NeedPassword { name: draft.name.clone(), username: draft.username })
+      },
+      Err(error) => {
+        self.overlay_message(error);
+        None
+      },
+    }
+  }
+
+  fn save_tested_password(&self, name: &str, username: &str, password: &Password) {
+    if let Err(error) = save_password(name, username, password) {
+      log::error!("could not save connection password: {error:#}");
+    }
+  }
+
+  fn copy_password_on_rename(&self, original_name: Option<&str>, draft: &ConnectionDraft) {
+    let Some(old_name) = original_name else {
+      return;
+    };
+    let Some(old_conn) = self.config.db.get(old_name) else {
+      return;
+    };
+    let ConnectionString::Structured { details } = &old_conn.connection else {
+      return;
+    };
+    if old_name == draft.name && details.username == draft.username {
+      return;
+    }
+    match try_get_password(old_name, &details.username) {
+      Ok(Some(password)) => self.save_tested_password(&draft.name, &draft.username, &password),
+      Ok(None) => {},
+      Err(error) => log::error!("could not read connection password: {error:#}"),
+    }
+  }
+
+  fn save_connection_draft(
+    &mut self,
+    original_name: Option<String>,
+    draft: ConnectionDraft,
+  ) -> Result<()> {
+    match persist_db_connection(original_name.as_deref(), &draft) {
+      Err(error) => {
+        self.overlay_message(error);
+        self.set_popup(Box::new(ConnectionForm::with_original(
+          draft,
+          original_name,
+          self.profile_names(),
+          self.state.connection_name.clone(),
+        )));
+      },
+      Ok(_) => {
+        self.copy_password_on_rename(original_name.as_deref(), &draft);
+        self.config.apply_connection_draft(original_name.as_deref(), &draft);
+        self.refresh_menu_config()?;
+        self.focus_menu();
+        self.components.menu.focus_connections(Some(&draft.name));
+      },
+    }
+    Ok(())
+  }
+
+  fn delete_named_connection(&mut self, name: &str) -> Result<()> {
+    if self.state.connection_name.as_deref() == Some(name) {
+      self.overlay_message("Switch away before deleting this connection.");
+      return Ok(());
+    }
+    match persist_db_delete(name) {
+      Err(error) => self.overlay_message(error),
+      Ok(_) => {
+        self.config.remove_named_connection(name);
+        self.refresh_menu_config()?;
+        self.last_focused_component();
+      },
+    }
+    Ok(())
+  }
+
+  async fn complete_connection_test(
+    &mut self,
+    driver: Driver,
+    cli: Cli,
+    name: String,
+    persist: Option<(&str, &Password)>,
+  ) -> Result<()> {
+    let mut candidate = database_for_driver(driver);
+    match candidate.init(cli).await {
+      Err(error) => self.overlay_message(error),
+      Ok(_) => {
+        if let Some((username, password)) = persist {
+          self.save_tested_password(&name, username, password);
+        }
+        self.overlay_message(format!("{CONNECTED_TO_PREFIX}{name}."));
+      },
+    }
+    Ok(())
+  }
+
   fn focus_named_connections(&mut self) {
     if self.config.db.is_empty() {
-      self.set_data_state(Some(Err(eyre!(NO_CONNECTIONS_MESSAGE))), None);
+      self.open_new_connection();
       return;
     }
     self.focus_menu();
@@ -1252,6 +1447,52 @@ impl App {
                     },
                   }
                 },
+                Some(PopUpPayload::TestWithPassword { name, password, save }) => {
+                  let draft = self.pending_connection_test.take();
+                  let username = draft.as_ref().map(|draft| draft.username.clone()).or_else(|| {
+                    self.config.db.get(&name).and_then(|conn| match &conn.connection {
+                      ConnectionString::Structured { details } => Some(details.username.clone()),
+                      ConnectionString::Raw { .. } => None,
+                    })
+                  });
+                  let built = if let Some(ref draft) = draft {
+                    connection_cli_from_draft(draft, Some(&password))
+                  } else {
+                    connection_cli(&self.config, &name, Some(&password))
+                  };
+                  match built {
+                    Err(error) => self.overlay_message(error),
+                    Ok((driver, cli)) => {
+                      let persist_pair = if save {
+                        username.as_deref().map(|username| (username, &password))
+                      } else {
+                        None
+                      };
+                      self.complete_connection_test(driver, cli, name, persist_pair).await?;
+                    },
+                  }
+                  self.last_focused_component();
+                },
+                Some(PopUpPayload::Overlay(message)) => {
+                  self.overlay_message(message);
+                },
+                Some(PopUpPayload::SaveConnection { original_name, draft }) => {
+                  self.save_connection_draft(original_name, draft)?;
+                },
+                Some(PopUpPayload::TestConnectionForm { draft }) => {
+                  match self.start_draft_test(draft) {
+                    None => {},
+                    Some(PreparedTest::NeedPassword { name, username }) => {
+                      self.set_popup(Box::new(PasswordPrompt::for_test(name, username)));
+                    },
+                    Some(PreparedTest::Ready { driver, cli, name }) => {
+                      self.complete_connection_test(driver, cli, name, None).await?;
+                    },
+                  }
+                },
+                Some(PopUpPayload::DeleteConnection { name }) => {
+                  self.delete_named_connection(&name)?;
+                },
                 Some(PopUpPayload::Cancel) => {
                   self.last_focused_component();
                 },
@@ -1406,6 +1647,21 @@ impl App {
                 )
                 .await?;
             },
+          },
+          Action::NewConnection => self.open_new_connection(),
+          Action::EditConnection => self.open_edit_connection(),
+          Action::TestConnection => {
+            if let Some(name) = self.components.menu.focused_connection_name() {
+              match self.start_named_test(&name) {
+                None => {},
+                Some(PreparedTest::NeedPassword { name, username }) => {
+                  self.set_popup(Box::new(PasswordPrompt::for_test(name, username)));
+                },
+                Some(PreparedTest::Ready { driver, cli, name }) => {
+                  self.complete_connection_test(driver, cli, name, None).await?;
+                },
+              }
+            }
           },
           Action::RequestFormatQuery { lines, generation } => {
             self.format_generation = Some(*generation);
@@ -1972,6 +2228,7 @@ mod tests {
       help_open: false,
       script_added_result_tab: false,
       last_parameter_values: HashMap::new(),
+      pending_connection_test: None,
     }
   }
 
@@ -2825,12 +3082,34 @@ mod tests {
   }
 
   #[test]
-  fn f4_with_no_profiles_overlays_and_stays_on_the_current_pane() {
+  fn f4_with_no_profiles_opens_new_connection() {
     let mut app = test_app(Focus::Editor);
     app.focus_named_connections();
-    assert_eq!(app.state.focus, Focus::Editor);
+    assert_eq!(app.state.focus, Focus::PopUp);
+    assert_eq!(app.popup.as_ref().map(|popup| popup.get_title()), Some(" Connection "));
+  }
+
+  #[test]
+  fn edit_raw_connection_overlays_rainfrog_edit() {
+    let mut app = test_app(Focus::Menu);
+    app.config.db.insert("alpha".to_owned(), named_db());
+    app.components.menu.register_config_handler(app.config.clone()).unwrap();
+    app.components.menu.focus_connections(Some("alpha"));
+    app.open_edit_connection();
+    assert!(app.popup.is_none());
     let rendered = rendered_results(&mut app);
-    assert!(rendered.contains(NO_CONNECTIONS_MESSAGE), "empty F4 overlay missing: {rendered}");
+    assert!(rendered.contains(RAW_CONNECTION_MESSAGE), "raw edit overlay missing: {rendered}");
+  }
+
+  #[test]
+  fn overlay_message_does_not_clear_result_tabs() {
+    let mut app = test_app(Focus::Data);
+    app.set_data_state(Some(Ok(sample_grid("one"))), None);
+    assert_eq!(app.components.data.result_tab_count(), 1);
+    app.overlay_message(format!("{CONNECTED_TO_PREFIX}alpha."));
+    assert_eq!(app.components.data.result_tab_count(), 1);
+    let rendered = rendered_results(&mut app);
+    assert!(rendered.contains("Connected to alpha."), "test overlay missing: {rendered}");
   }
 
   #[test]
