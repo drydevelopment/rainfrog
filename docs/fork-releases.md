@@ -79,7 +79,7 @@ Install from that tag with cargo or a local build (`rf` wrapper), not Homebrewâ€
 
 ## Merging upstream later
 
-After each fork cut, before the next epic, check whether `origin/main` is behind:
+After each fork cut, before the next epic, run `make upstream-status` (not part of `make ci`; does not merge). It fetches both remotes and prints ahead/behind:
 
 ```sh
 git fetch origin
@@ -132,4 +132,4 @@ Every real merge: `CHANGELOG.md` `[Unreleased]` **Changed** (â€œMerged upstream 
 - [ ] No `vX.Y.Z` tag pushed to origin
 - [ ] No `cargo publish`
 - [ ] No `make release`
-- [ ] After the cut: `git fetch origin && git fetch upstream`; merge only if `origin/main` is behind (see Merging upstream later)
+- [ ] After the cut: `make upstream-status`; merge only if `origin/main` is behind (see Merging upstream later)
