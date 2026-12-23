@@ -467,8 +467,8 @@ From Schema Connections, `n` adds a structured profile, `e` edits it, and `t`
 tests it without switching. Enter still switches. The Connection form writes
 only `[db]` (host, driver, port, database, username, default). Raw
 `connection_string` rows, SQLite, DuckDB, and the rest of the file stay
-`rainfrog edit`. F4 with no named connections opens New Connection. Shift+`D`
-on the form deletes (Menu `d` is still DDL).
+`rainfrog edit`. F4 with no named connections opens New Connection. On Edit,
+Shift+`D` from Driver or Default deletes (Menu `d` is still DDL).
 
 <!-- TOC --><a name="keybindings"></a>
 ### keybindings
