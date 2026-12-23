@@ -79,15 +79,7 @@ Install from that tag with cargo or a local build (`rf` wrapper), not Homebrewâ€
 
 ## Merging upstream later
 
-After each fork cut, before the next epic, run `make upstream-status` (not part of `make ci`; does not merge). It fetches both remotes and prints ahead/behind:
-
-```sh
-git fetch origin
-git fetch upstream
-git rev-list --left-right --count origin/main...upstream/main
-# left  = origin ahead
-# right = origin behind â€” merge only if this is > 0
-```
+After each fork cut, before the next epic, run `make upstream-status` (not part of `make ci`; does not merge). It fetches `origin` then `upstream`, prints SHAs / merge-base / ahead-behind (`origin ahead / behind: LEFT / RIGHT`), and lists keep-ours paths when origin is behind. Merge only if RIGHT is > 0.
 
 If origin is 0 behind, skip. Do not create an empty merge commit.
 
@@ -108,7 +100,7 @@ On conflict, keep the fork for:
 | Path | Keep |
 | --- | --- |
 | `.github/workflows/ci.yml` | Rustfmt, Clippy, Test Suite on ubuntu-24.04 only. Do not restore Docker / Windows / macOS / musl / android / ish. |
-| `Makefile` | `make release` refused on drydevelopment origin; `make fork-release` / `make ci` / `make ci-signoff` |
+| `Makefile` | `make release` refused on drydevelopment origin; `make fork-release` / `make ci` / `make ci-signoff` / `make upstream-status` |
 | `.github/workflows/cd.yml` | GitHub Release binaries only; no cargo-publish / Docker Hub |
 | `Cargo.toml` | `publish = false` and `{upstream}-dry.N`. If upstream became `0.4.8`, note that the **next** cut is `0.4.8-dry.1`; do not bump in the merge PR. |
 | `CHANGELOG.md`, `AGENTS.md`, this file | Fork changelog, sacred-key pointer, this playbook |
