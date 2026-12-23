@@ -121,7 +121,8 @@ fn help_group(action: &Action) -> &'static str {
     | Action::CycleFocusBackwards
     | Action::ToggleDataFullscreen
     | Action::IncreaseSectionSize
-    | Action::DecreaseSectionSize => "Focus / layout",
+    | Action::DecreaseSectionSize
+    | Action::ShowCommandPalette => "Focus / layout",
     Action::SubmitEditorQuery
     | Action::SubmitEditorQueryBypassParser
     | Action::SubmitEditorBuffer
@@ -266,6 +267,8 @@ mod tests {
     assert!(body.contains("F2"));
     assert!(body.contains("no session restore"));
     assert!(!body.contains("SubmitEditorQuery"));
+    assert!(!body.contains("ShowCommandPalette"));
+    assert!(body.contains("Commands"));
     assert!(!body.contains("SwitchConnection"));
     assert!(!body.contains("ExplainEditorQuery"));
     assert!(!body.contains("ExplainAnalyzeEditorQuery"));

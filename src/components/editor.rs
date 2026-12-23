@@ -1198,9 +1198,10 @@ impl Component for Editor<'_> {
         _ => false,
       };
     }
-    self.current().vim_state.mode == Mode::Insert
-      && matches!(key.code, KeyCode::Char('?'))
-      && key.modifiers.is_empty()
+    let KeyCode::Char(c) = key.code else {
+      return false;
+    };
+    key.modifiers.is_empty() && self.current().vim_state.captures_app_char(c)
   }
 
   fn search_prompt_text(&self) -> Option<&str> {
@@ -1559,7 +1560,7 @@ mod tests {
   use super::*;
   use crate::completion::{CompletionKind, CompletionSource, CursorPosition, TextRange};
   use crate::{components::app_state_with_focus, tui::Event};
-  use crossterm::event::KeyCode;
+  use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
   use ratatui::backend::TestBackend;
 
   #[test]
@@ -2347,6 +2348,18 @@ mod tests {
       .flat_map(|y| (0..buf.area.width).map(move |x| buf[(x, y)].symbol().to_owned()))
       .collect();
     assert!(!rendered.contains("00:"), "editor title should not show stopwatch duration");
+  }
+
+  #[test]
+  fn insert_colon_is_captured_normal_colon_is_not() {
+    let mut editor = Editor::new();
+    editor.current_mut().vim_state = Vim::new(Mode::Insert);
+    let colon = KeyEvent::new(KeyCode::Char(':'), KeyModifiers::NONE);
+    assert!(editor.captures_key(colon), "Insert : must type a colon");
+    editor.current_mut().vim_state = Vim::new(Mode::Normal);
+    assert!(!editor.captures_key(colon), "Normal : must reach App as Commands");
+    editor.current_mut().vim_state = Vim::new(Mode::Replace);
+    assert!(editor.captures_key(colon), "Replace : must replace with a colon");
   }
 
   #[test]

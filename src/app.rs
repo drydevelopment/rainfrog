@@ -37,11 +37,12 @@ use crate::{
   formatter,
   keyring::{Password, save_password, try_get_password},
   popups::{
-    PopUp, PopUpPayload, confirm_bypass::ConfirmBypass, confirm_export::ConfirmExport,
-    confirm_query::ConfirmQuery, confirm_script::ConfirmScript, confirm_tx::ConfirmTx,
-    confirm_yank::ConfirmYank, consoles::ConsoleChooser, execute_chooser::ExecuteChooser,
-    export_chooser::ExportChooser, exporting::Exporting, help::Help, name_favorite::NameFavorite,
-    parameters::Parameters, password::PasswordPrompt, rename_console::RenameConsole,
+    PopUp, PopUpPayload, command_palette::CommandPalette, confirm_bypass::ConfirmBypass,
+    confirm_export::ConfirmExport, confirm_query::ConfirmQuery, confirm_script::ConfirmScript,
+    confirm_tx::ConfirmTx, confirm_yank::ConfirmYank, consoles::ConsoleChooser,
+    execute_chooser::ExecuteChooser, export_chooser::ExportChooser, exporting::Exporting,
+    help::Help, name_favorite::NameFavorite, parameters::Parameters, password::PasswordPrompt,
+    rename_console::RenameConsole,
   },
   tui,
   ui::center,
@@ -843,6 +844,18 @@ impl App {
     }
   }
 
+  fn dispatch_from_palette(
+    &mut self,
+    action: Action,
+    action_tx: &mpsc::UnboundedSender<Action>,
+  ) -> Result<()> {
+    self.last_focused_component();
+    if !matches!(action, Action::ShowCommandPalette) {
+      action_tx.send(action)?;
+    }
+    Ok(())
+  }
+
   fn switch_preflight(&self, name: &str) -> SwitchPreflight {
     if self.state.connection_name.as_deref() == Some(name) {
       SwitchPreflight::NoOp
@@ -1185,6 +1198,9 @@ impl App {
                 Some(PopUpPayload::Cancel) => {
                   self.last_focused_component();
                 },
+                Some(PopUpPayload::Dispatch(action)) => {
+                  self.dispatch_from_palette(action, &action_tx)?;
+                },
                 Some(PopUpPayload::NamedFavorite(name, query_lines)) => {
                   self.state.favorites.add_entry(name, query_lines);
                   self.set_focus(Focus::Editor);
@@ -1430,6 +1446,11 @@ impl App {
             } else if self.popup.is_none() {
               self.help_open = true;
               self.set_popup(Box::new(Help::new(self.last_focused_component, &self.config)));
+            }
+          },
+          Action::ShowCommandPalette => {
+            if self.popup.is_none() {
+              self.set_popup(Box::new(CommandPalette::new(&self.config)));
             }
           },
           Action::ShowDataOutput | Action::ShowDataResults => {},
@@ -1866,6 +1887,7 @@ mod tests {
   use crate::components::app_state_with_focus;
   use crate::config::default_config_contents;
   use crate::database::{QueryResultsWithMetadata, ScriptProgress};
+  use crossterm::event::KeyCode;
 
   fn test_app(focus: Focus) -> App {
     let (completion, completion_client) = CompletionCoordinator::new();
@@ -2117,19 +2139,18 @@ mod tests {
     assert!(text.contains("Buffer"));
     assert!(!text.contains("F10"));
     assert!(text.contains("Help"));
+    assert!(!text.contains("Commands"), "compact footer must not grow the palette");
     assert!(!text.contains("F3"));
-    let menu = footer_help_text(&config, Focus::Menu, false, "", None);
-    assert!(menu.contains("Preview"));
-    assert!(menu.contains("DDL"));
-    assert!(menu.contains("ENTER"));
-    assert!(!menu.contains("F3"));
     let abort = footer_help_text(&config, Focus::Editor, true, "", Some("NORMAL"));
     assert!(abort.contains("Abort"));
     assert!(!abort.contains("Abort") || abort.matches("Abort").count() == 1);
     let menu = footer_help_text(&config, Focus::Menu, false, "", None);
     assert!(menu.contains("Preview"));
+    assert!(menu.contains("DDL"));
+    assert!(menu.contains("ENTER"));
     assert!(menu.contains("F4"));
     assert!(menu.contains("Connections"));
+    assert!(!menu.contains("F3"));
     let results = footer_help_text(&config, Focus::Data, false, "", Some("Results"));
     assert!(results.contains("Output"));
     assert!(results.contains("P Export"));
@@ -2198,6 +2219,28 @@ mod tests {
     assert!(!text.contains("f2"));
     let abort = footer_help_text(&config, Focus::Editor, true, "", None);
     assert!(abort.contains("Z") && abort.contains("Abort"));
+  }
+
+  #[test]
+  fn command_palette_enter_on_format_dispatches_to_app() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let mut app = test_app(Focus::Editor);
+    app.config = toml::from_str(default_config_contents()).unwrap();
+    let mut palette = CommandPalette::new(&app.config);
+    app.set_popup(Box::new(CommandPalette::new(&app.config)));
+    let mut state = app_state_with_focus(Focus::PopUp);
+    for c in ['f', 'o', 'r', 'm', 'a', 't'] {
+      palette.handle_key_events(KeyEvent::from(KeyCode::Char(c)), &mut state).unwrap();
+    }
+    let payload = palette.handle_key_events(KeyEvent::from(KeyCode::Enter), &mut state).unwrap();
+    let Some(PopUpPayload::Dispatch(action)) = payload else {
+      panic!("expected FormatQuery dispatch");
+    };
+    assert_eq!(action, Action::FormatQuery);
+    app.dispatch_from_palette(action, &tx).unwrap();
+    assert!(app.popup.is_none());
+    assert_eq!(app.state.focus, Focus::Editor);
+    assert_eq!(rx.try_recv(), Ok(Action::FormatQuery));
   }
 
   #[test]

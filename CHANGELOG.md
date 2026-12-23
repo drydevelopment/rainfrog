@@ -22,6 +22,7 @@ Fork versions are `{upstream}-dry.N` (for example `0.4.7-dry.1`): fork cut `N` o
 - TUI password prompt when the keychain misses; F4 focuses Connections.
 - Incremental `/` `n` `N` search in the query editor (literal substring, smartcase).
 - Query-editor search highlights matches (current green reversed; others underlined) and `*` jumps to the next whole ident.
+- Command palette on `:` (Normal / every pane). Type to filter, Enter runs the action. Insert `:` still types a colon.
 
 ### Changed
 

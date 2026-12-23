@@ -18,6 +18,7 @@ pub enum PopUpKind {
   Help,
 }
 
+pub mod command_palette;
 pub mod confirm_bypass;
 pub mod confirm_export;
 pub mod confirm_query;
@@ -92,6 +93,7 @@ pub enum PopUpPayload {
     password: Password,
     save: bool,
   },
+  Dispatch(crate::action::Action),
 }
 
 pub trait PopUp {
