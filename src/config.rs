@@ -1,4 +1,7 @@
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+  collections::HashMap,
+  path::{Path, PathBuf},
+};
 
 use color_eyre::eyre::{self, Result};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
@@ -6,6 +9,7 @@ use derive_deref::{Deref, DerefMut};
 use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 use ratatui::style::{Color, Modifier, Style};
 use serde::{Deserialize, de, de::Deserializer};
+use toml_edit::{DocumentMut, InlineTable, Item, Value};
 
 use crate::{action::Action, cli::Driver, focus::Focus, keyring::Password, theme::Theme};
 
@@ -90,6 +94,200 @@ pub struct DatabaseConnection {
   pub default: bool,
   #[serde(default)]
   pub enable_cleartext_plugin: Option<bool>,
+}
+
+/// Structured `[db]` row the TUI Connection form can add, edit, or test.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConnectionDraft {
+  pub name: String,
+  pub driver: Driver,
+  pub host: String,
+  pub port: u32,
+  pub database: String,
+  pub username: String,
+  pub default: bool,
+}
+
+impl ConnectionDraft {
+  pub fn new_postgres() -> Self {
+    Self {
+      name: String::new(),
+      driver: Driver::Postgres,
+      host: "localhost".to_owned(),
+      port: 5432,
+      database: String::new(),
+      username: String::new(),
+      default: false,
+    }
+  }
+
+  pub fn from_named(name: &str, conn: &DatabaseConnection) -> Option<Self> {
+    let ConnectionString::Structured { details } = &conn.connection else {
+      return None;
+    };
+    match conn.driver {
+      Driver::Sqlite => return None,
+      #[cfg(feature = "duckdb")]
+      Driver::DuckDb => return None,
+      _ => {},
+    }
+    Some(Self {
+      name: name.to_owned(),
+      driver: conn.driver,
+      host: details.host.clone(),
+      port: details.port,
+      database: details.database.clone(),
+      username: details.username.clone(),
+      default: conn.default,
+    })
+  }
+
+  pub fn to_database_connection(&self) -> DatabaseConnection {
+    DatabaseConnection {
+      driver: self.driver,
+      connection: ConnectionString::Structured {
+        details: StructuredConnection {
+          host: self.host.clone(),
+          port: self.port,
+          database: self.database.clone(),
+          username: self.username.clone(),
+        },
+      },
+      default: self.default,
+      enable_cleartext_plugin: None,
+    }
+  }
+}
+
+pub fn driver_toml_name(driver: Driver) -> &'static str {
+  match driver {
+    Driver::Postgres => "postgres",
+    Driver::MySql => "mysql",
+    Driver::Sqlite => "sqlite",
+    #[cfg(feature = "oracle")]
+    Driver::Oracle => "oracle",
+    #[cfg(feature = "duckdb")]
+    Driver::DuckDb => "duckdb",
+  }
+}
+
+fn inline_db_row(draft: &ConnectionDraft, enable_cleartext_plugin: Option<bool>) -> InlineTable {
+  let mut row = InlineTable::new();
+  row.insert("host", Value::from(draft.host.as_str()));
+  row.insert("driver", Value::from(driver_toml_name(draft.driver)));
+  row.insert("port", Value::from(i64::from(draft.port)));
+  row.insert("database", Value::from(draft.database.as_str()));
+  row.insert("username", Value::from(draft.username.as_str()));
+  if draft.default {
+    row.insert("default", Value::from(true));
+  }
+  if let Some(flag) = enable_cleartext_plugin {
+    row.insert("enable_cleartext_plugin", Value::from(flag));
+  }
+  row
+}
+
+fn existing_cleartext_plugin(db: &toml_edit::Table, name: &str) -> Option<bool> {
+  match db.get(name)? {
+    Item::Value(Value::InlineTable(inline)) => {
+      inline.get("enable_cleartext_plugin").and_then(Value::as_bool)
+    },
+    Item::Table(table) => table.get("enable_cleartext_plugin").and_then(Item::as_bool),
+    _ => None,
+  }
+}
+
+fn clear_inline_default(item: &mut Item) {
+  match item {
+    Item::Value(Value::InlineTable(inline)) => {
+      inline.remove("default");
+    },
+    Item::Table(table) => {
+      table.remove("default");
+    },
+    _ => {},
+  }
+}
+
+/// Patch only `[db]` keys. Comments and other tables are preserved.
+pub fn patch_db_connection(
+  toml: &str,
+  original_name: Option<&str>,
+  draft: &ConnectionDraft,
+) -> Result<String> {
+  let mut doc: DocumentMut =
+    toml.parse().map_err(|error: toml_edit::TomlError| eyre::eyre!("{error}"))?;
+  if doc.get("db").is_none() {
+    doc["db"] = Item::Table(toml_edit::Table::new());
+  }
+  let keep_cleartext = {
+    let db = doc["db"].as_table().ok_or_else(|| eyre::eyre!("[db] is not a table"))?;
+    let lookup = original_name.unwrap_or(draft.name.as_str());
+    existing_cleartext_plugin(db, lookup)
+      .or_else(|| existing_cleartext_plugin(db, draft.name.as_str()))
+  };
+  let db = doc["db"].as_table_mut().ok_or_else(|| eyre::eyre!("[db] is not a table"))?;
+  if let Some(old) = original_name
+    && old != draft.name
+  {
+    db.remove(old);
+  }
+  if draft.default {
+    for (_, item) in db.iter_mut() {
+      clear_inline_default(item);
+    }
+  }
+  db.insert(&draft.name, Item::Value(Value::InlineTable(inline_db_row(draft, keep_cleartext))));
+  Ok(doc.to_string())
+}
+
+pub fn remove_db_connection(toml: &str, name: &str) -> Result<String> {
+  let mut doc: DocumentMut =
+    toml.parse().map_err(|error: toml_edit::TomlError| eyre::eyre!("{error}"))?;
+  if let Some(table) = doc.get_mut("db").and_then(Item::as_table_mut) {
+    table.remove(name);
+  }
+  Ok(doc.to_string())
+}
+
+pub fn config_path_is_toml(path: &Path) -> bool {
+  path.extension().is_some_and(|ext| ext == "toml")
+}
+
+pub fn persist_db_connection(
+  original_name: Option<&str>,
+  draft: &ConnectionDraft,
+) -> Result<PathBuf> {
+  let (path, current) = load_toml_for_db_write()?;
+  let next = patch_db_connection(&current, original_name, draft)?;
+  write_config_toml(&path, &next)?;
+  Ok(path)
+}
+
+pub fn persist_db_delete(name: &str) -> Result<PathBuf> {
+  let (path, current) = load_toml_for_db_write()?;
+  let next = remove_db_connection(&current, name)?;
+  write_config_toml(&path, &next)?;
+  Ok(path)
+}
+
+fn load_toml_for_db_write() -> Result<(PathBuf, String)> {
+  match existing_config_path() {
+    Some(path) if config_path_is_toml(&path) => {
+      let current = std::fs::read_to_string(&path)?;
+      Ok((path, current))
+    },
+    Some(_) => Err(eyre::eyre!("Use rainfrog edit to change JSON, YAML, or INI configs.")),
+    None => Ok((preferred_config_path(), default_config_contents().to_owned())),
+  }
+}
+
+fn write_config_toml(path: &Path, contents: &str) -> Result<()> {
+  if let Some(parent) = path.parent() {
+    std::fs::create_dir_all(parent)?;
+  }
+  std::fs::write(path, contents)?;
+  Ok(())
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Eq)]
@@ -228,6 +426,30 @@ impl StructuredConnection {
 }
 
 impl Config {
+  pub fn apply_connection_draft(&mut self, original_name: Option<&str>, draft: &ConnectionDraft) {
+    let keep_cleartext = original_name
+      .and_then(|old| self.db.get(old))
+      .or_else(|| self.db.get(&draft.name))
+      .and_then(|conn| conn.enable_cleartext_plugin);
+    if let Some(old) = original_name
+      && old != draft.name
+    {
+      self.db.remove(old);
+    }
+    if draft.default {
+      for conn in self.db.values_mut() {
+        conn.default = false;
+      }
+    }
+    let mut conn = draft.to_database_connection();
+    conn.enable_cleartext_plugin = keep_cleartext;
+    self.db.insert(draft.name.clone(), conn);
+  }
+
+  pub fn remove_named_connection(&mut self, name: &str) {
+    self.db.remove(name);
+  }
+
   pub fn new() -> Result<Self, config::ConfigError> {
     let default_config: Config = toml::from_str(CONFIG).unwrap();
     let data_dir = crate::utils::get_data_dir();
@@ -1086,5 +1308,115 @@ mod tests {
     .unwrap();
     assert_eq!(config.formatter.engine, FormatterEngine::Command);
     assert!(config.formatter.command.is_empty());
+  }
+
+  fn sample_db_toml() -> &'static str {
+    r#"
+[db]
+alpha = { host = "localhost", driver = "postgres", port = 5432, database = "a", username = "u" }
+
+[keybindings.Editor]
+# keep this comment
+"<F5>" = "SubmitEditorQuery"
+"#
+  }
+
+  fn sample_draft(name: &str) -> ConnectionDraft {
+    ConnectionDraft {
+      name: name.to_owned(),
+      driver: Driver::Postgres,
+      host: "localhost".to_owned(),
+      port: 5433,
+      database: "wastebits".to_owned(),
+      username: "doug".to_owned(),
+      default: false,
+    }
+  }
+
+  #[test]
+  fn patch_db_connection_inserts_and_keeps_keybinding_comments() {
+    let next = patch_db_connection(sample_db_toml(), None, &sample_draft("beta")).unwrap();
+    assert!(next.contains("beta = {"));
+    assert!(next.contains("host = \"localhost\""));
+    assert!(next.contains("driver = \"postgres\""));
+    assert!(next.contains("port = 5433"));
+    assert!(next.contains("# keep this comment"));
+    assert!(next.contains("\"<F5>\" = \"SubmitEditorQuery\""));
+    assert!(next.contains("alpha = {"));
+  }
+
+  #[test]
+  fn patch_db_connection_renames_and_clears_sibling_default() {
+    let toml = r#"
+[db]
+alpha = { host = "localhost", driver = "postgres", port = 5432, database = "a", username = "u", default = true }
+beta = { host = "localhost", driver = "postgres", port = 5432, database = "b", username = "u" }
+"#;
+    let mut draft = sample_draft("gamma");
+    draft.default = true;
+    let next = patch_db_connection(toml, Some("alpha"), &draft).unwrap();
+    assert!(!next.contains("alpha = {"));
+    assert!(next.contains("gamma = {"));
+    assert!(next.contains("default = true"));
+    let beta_line = next.lines().find(|line| line.contains("beta =")).expect("beta");
+    assert!(!beta_line.contains("default"), "{beta_line}");
+  }
+
+  #[test]
+  fn remove_db_connection_drops_only_that_key() {
+    let next = remove_db_connection(sample_db_toml(), "alpha").unwrap();
+    assert!(!next.contains("alpha = {"));
+    assert!(next.contains("# keep this comment"));
+  }
+
+  #[test]
+  fn apply_connection_draft_updates_memory_and_unique_default() {
+    let mut config = Config::default();
+    let mut alpha = sample_draft("alpha");
+    alpha.default = true;
+    config.apply_connection_draft(None, &alpha);
+    let mut beta = sample_draft("beta");
+    beta.default = true;
+    config.apply_connection_draft(None, &beta);
+    assert!(!config.db["alpha"].default);
+    assert!(config.db["beta"].default);
+    config.apply_connection_draft(Some("beta"), &sample_draft("gamma"));
+    assert!(!config.db.contains_key("beta"));
+    assert!(config.db.contains_key("gamma"));
+  }
+
+  #[test]
+  fn patch_db_connection_keeps_enable_cleartext_plugin() {
+    let toml = r#"
+[db]
+alpha = { host = "localhost", driver = "mysql", port = 3306, database = "a", username = "u", enable_cleartext_plugin = true }
+"#;
+    let mut draft = sample_draft("alpha");
+    draft.driver = Driver::MySql;
+    draft.port = 3306;
+    let next = patch_db_connection(toml, Some("alpha"), &draft).unwrap();
+    assert!(next.contains("enable_cleartext_plugin = true"), "{next}");
+  }
+
+  #[test]
+  fn apply_connection_draft_keeps_enable_cleartext_plugin() {
+    let mut config = Config::default();
+    let mut alpha = sample_draft("alpha");
+    alpha.driver = Driver::MySql;
+    config.apply_connection_draft(None, &alpha);
+    config.db.get_mut("alpha").unwrap().enable_cleartext_plugin = Some(true);
+    config.apply_connection_draft(Some("alpha"), &alpha);
+    assert_eq!(config.db["alpha"].enable_cleartext_plugin, Some(true));
+  }
+
+  #[test]
+  fn from_named_rejects_raw_connection_strings() {
+    let raw = DatabaseConnection {
+      driver: Driver::Postgres,
+      connection: ConnectionString::Raw { connection_string: "postgres://localhost/db".into() },
+      default: false,
+      enable_cleartext_plugin: None,
+    };
+    assert!(ConnectionDraft::from_named("raw", &raw).is_none());
   }
 }

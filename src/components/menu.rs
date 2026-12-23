@@ -63,6 +63,7 @@ pub trait SettableTableList<'a> {
 pub trait MenuComponent<'a>: Component + SettableTableList<'a> {
   fn focus_connections(&mut self, current: Option<&str>);
   fn connections_focused(&self) -> bool;
+  fn focused_connection_name(&self) -> Option<String>;
   fn select_object(&mut self, object: &ObjectRef) -> bool;
 }
 
@@ -681,6 +682,10 @@ impl MenuComponent<'_> for Menu {
     self.menu_focus == MenuFocus::Connections
   }
 
+  fn focused_connection_name(&self) -> Option<String> {
+    self.selected_connection_name()
+  }
+
   fn select_object(&mut self, object: &ObjectRef) -> bool {
     Menu::select_object(self, object)
   }
@@ -771,6 +776,15 @@ impl Component for Menu {
             KeyCode::Char('R') => self.command_tx.as_ref().unwrap().send(Action::LoadMenu)?,
             KeyCode::Char('y') => self.copy_focused_name()?,
             KeyCode::Char('d') => self.send_preview(MenuPreview::Definition)?,
+            KeyCode::Char('n') if self.menu_focus == MenuFocus::Connections => {
+              self.command_tx.as_ref().unwrap().send(Action::NewConnection)?;
+            },
+            KeyCode::Char('e') if self.menu_focus == MenuFocus::Connections => {
+              self.command_tx.as_ref().unwrap().send(Action::EditConnection)?;
+            },
+            KeyCode::Char('t') if self.menu_focus == MenuFocus::Connections => {
+              self.command_tx.as_ref().unwrap().send(Action::TestConnection)?;
+            },
             KeyCode::Char('1') | KeyCode::Char('2') | KeyCode::Char('3') | KeyCode::Char('4') => {
               if self.menu_focus == MenuFocus::Tables
                 && let Some(item) = self.selected_item()
@@ -1434,6 +1448,33 @@ mod tests {
     press(&mut menu, KeyCode::Down, &menu_state(Some("alpha")));
     press(&mut menu, KeyCode::Enter, &menu_state(Some("alpha")));
     assert_eq!(rx.try_recv().unwrap(), Action::SwitchConnection("zeta".to_owned()));
+  }
+
+  #[test]
+  fn n_e_t_from_connections_emit_actions() {
+    let mut menu = menu_with_schemas_and_dbs(&["public"], &["alpha"]);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    menu.register_action_handler(tx).unwrap();
+    menu.focus_connections(Some("alpha"));
+    let state = menu_state(Some("alpha"));
+    press(&mut menu, KeyCode::Char('n'), &state);
+    press(&mut menu, KeyCode::Char('e'), &state);
+    press(&mut menu, KeyCode::Char('t'), &state);
+    assert_eq!(rx.try_recv().unwrap(), Action::NewConnection);
+    assert_eq!(rx.try_recv().unwrap(), Action::EditConnection);
+    assert_eq!(rx.try_recv().unwrap(), Action::TestConnection);
+  }
+
+  #[test]
+  fn n_from_schema_is_ignored() {
+    let mut menu = menu_with_schemas_and_dbs(&["public", "other"], &["alpha"]);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    menu.register_action_handler(tx).unwrap();
+    assert_eq!(menu.menu_focus, MenuFocus::Schema);
+    press(&mut menu, KeyCode::Char('n'), &menu_state(None));
+    press(&mut menu, KeyCode::Char('e'), &menu_state(None));
+    press(&mut menu, KeyCode::Char('t'), &menu_state(None));
+    assert!(rx.try_recv().is_err());
   }
 
   #[test]

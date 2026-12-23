@@ -8,7 +8,7 @@ use color_eyre::eyre::{self, Result};
 use serde::Deserialize;
 
 use crate::{
-  config::{Config, ConnectionString, DatabaseConnection},
+  config::{Config, ConnectionDraft, ConnectionString, DatabaseConnection, StructuredConnection},
   keyring::Password,
   utils::version,
 };
@@ -150,6 +150,40 @@ pub fn extract_driver_from_url(url: &str) -> Result<Driver> {
   } else {
     Err(eyre::Report::msg("Invalid connection URL format"))
   }
+}
+
+/// Build a `Cli` from an unsaved Connection form. Always structured; needs a password.
+pub fn connection_cli_from_draft(
+  draft: &ConnectionDraft,
+  password: Option<&Password>,
+) -> Result<(Driver, Cli)> {
+  let password = password
+    .ok_or_else(|| eyre::Report::msg(format!("Password not in keychain for '{}'", draft.name)))?;
+  let details = StructuredConnection {
+    host: draft.host.clone(),
+    port: draft.port,
+    database: draft.database.clone(),
+    username: draft.username.clone(),
+  };
+  let url = details.connection_string(draft.driver, password)?;
+  Ok((
+    draft.driver,
+    Cli {
+      command: None,
+      mouse_mode: None,
+      connection_url: Some(url),
+      user: None,
+      password: None,
+      reenter_password: false,
+      host: None,
+      port: None,
+      database: None,
+      driver: Some(draft.driver),
+      enable_cleartext_plugin: false,
+      ssl_required: false,
+      connection_name: Some(draft.name.clone()),
+    },
+  ))
 }
 
 /// Build a `Cli` for a named `[db]` profile. Structured connections need a

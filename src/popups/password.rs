@@ -9,16 +9,39 @@ enum PasswordPhase {
   Save,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PasswordPurpose {
+  Switch,
+  Test,
+}
+
 pub struct PasswordPrompt {
   name: String,
   username: String,
   password: String,
   phase: PasswordPhase,
+  purpose: PasswordPurpose,
 }
 
 impl PasswordPrompt {
   pub fn new(name: String, username: String) -> Self {
-    Self { name, username, password: String::new(), phase: PasswordPhase::Enter }
+    Self {
+      name,
+      username,
+      password: String::new(),
+      phase: PasswordPhase::Enter,
+      purpose: PasswordPurpose::Switch,
+    }
+  }
+
+  pub fn for_test(name: String, username: String) -> Self {
+    Self {
+      name,
+      username,
+      password: String::new(),
+      phase: PasswordPhase::Enter,
+      purpose: PasswordPurpose::Test,
+    }
   }
 
   fn masked(&self) -> String {
@@ -28,6 +51,15 @@ impl PasswordPrompt {
   fn push_char(&mut self, c: char) {
     if self.phase == PasswordPhase::Enter && !c.is_control() {
       self.password.push(c);
+    }
+  }
+
+  fn password_payload(&self, save: bool) -> PopUpPayload {
+    let name = self.name.clone();
+    let password = Password::new(self.password.clone());
+    match self.purpose {
+      PasswordPurpose::Switch => PopUpPayload::SwitchWithPassword { name, password, save },
+      PasswordPurpose::Test => PopUpPayload::TestWithPassword { name, password, save },
     }
   }
 }
@@ -60,18 +92,10 @@ impl PopUp for PasswordPrompt {
         Ok(None)
       },
       (PasswordPhase::Save, KeyCode::Char('Y') | KeyCode::Char('y') | KeyCode::Enter) => {
-        Ok(Some(PopUpPayload::SwitchWithPassword {
-          name: self.name.clone(),
-          password: Password::new(self.password.clone()),
-          save: true,
-        }))
+        Ok(Some(self.password_payload(true)))
       },
       (PasswordPhase::Save, KeyCode::Char('N') | KeyCode::Char('n')) => {
-        Ok(Some(PopUpPayload::SwitchWithPassword {
-          name: self.name.clone(),
-          password: Password::new(self.password.clone()),
-          save: false,
-        }))
+        Ok(Some(self.password_payload(false)))
       },
       _ => Ok(None),
     }
@@ -205,6 +229,22 @@ mod tests {
     assert_eq!(actions, "******");
     assert!(!actions.contains("secret"));
     assert!(popup.get_cta_text(&state).contains("doug@alpha"));
+  }
+
+  #[test]
+  fn for_test_emits_test_with_password() {
+    let mut popup = PasswordPrompt::for_test("alpha".to_owned(), "doug".to_owned());
+    let mut state = app_state_with_focus(Focus::PopUp);
+    popup.handle_key_events(key(KeyCode::Char('s')), &mut state).unwrap();
+    popup.handle_key_events(key(KeyCode::Enter), &mut state).unwrap();
+    let payload = popup.handle_key_events(key(KeyCode::Char('N')), &mut state).unwrap();
+    match payload {
+      Some(PopUpPayload::TestWithPassword { name, save, .. }) => {
+        assert_eq!(name, "alpha");
+        assert!(!save);
+      },
+      _ => panic!("expected TestWithPassword"),
+    }
   }
 
   #[test]
