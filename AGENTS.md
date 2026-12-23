@@ -33,7 +33,7 @@ This is a binary crate (`src/main.rs`). `cargo test --lib` fails. Filter with `c
 - Match surrounding 2-space indent (`.rustfmt.toml`). Do not silence clippy.
 - Query-editor Vim lives in `src/vim.rs` (ratatui-textarea 0.9.2). Product tracking is GitHub Issues + [Project](https://github.com/users/drydevelopment/projects/1); `docs/plans/` are linked design docs (epic/slice templates under `.github/ISSUE_TEMPLATE/`). Roadmap loop: `.grok/skills/` (`/roadmap`, `/fork-issue`, `/fork-pr`, `/fork-cut`) and `.grok/agents/` (`roadmap`, `issue-slicer`, `fork-pr-reviewer`). Those files follow this document; they do not replace it.
 - Do not steal: `q` / `Alt+q` abort, Normal `Ctrl+c` quit, `Ctrl+f` / `Alt+f` favorites, `Tab` / `Shift+Tab` focus, `F5` / `Ctrl+Enter` execute, `F8` format, Insert `Ctrl+u` grouped format undo.
-- In-buffer `/` `n` `N` `*` stays blocked. Keywords are painted in the syntax overlay; do not reuse `TextArea::set_search_pattern` (ratatui-textarea 0.9.2 panics on wrap).
+- In-buffer `/` `n` `N` `*` is wrap-safe overlay search. Keywords and matches are painted in the syntax overlay; do not reuse `TextArea::set_search_pattern` (ratatui-textarea 0.9.2 panics on wrap).
 - Do not `cargo publish`. Do not run `make release` (upstream crates.io / Docker Hub flow). Fork cuts are `make fork-release`. See [docs/fork-releases.md](docs/fork-releases.md).
 - Leave unrelated dirty work and stash `wip: mac option-digit remap` alone unless asked to pop it.
 

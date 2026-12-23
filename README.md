@@ -449,7 +449,11 @@ used for the current connection only.
 Pass `--reenter-password` (or `-R`) to revoke a saved keychain password before
 being prompted to enter and optionally save its replacement.
 
-future plans for database connections include switching database without having to restart rainfrog.
+Named `[db]` profiles appear as a Connections list at the top of Schema. Enter
+or click a different name reconnects without restarting: Schema reloads, Results
+and Output reset, and Query stays. Passwords come from the keychain; a miss
+opens a hidden Password overlay (optional save). F4 jumps to Connections. Zero
+`[db]` entries hide the band. `--reenter-password` stays CLI-only.
 
 <!-- TOC --><a name="keybindings"></a>
 ### keybindings
@@ -497,6 +501,7 @@ characters.
 | `Alt+3`                      | change focus to results         |
 | `Alt+4`                      | change focus to query history   |
 | `Alt+5`                      | change focus to query favorites |
+| `F4`                         | focus Connections in Schema     |
 | `Tab`                        | cycle focus forwards            |
 | `Shift+Tab`                  | cycle focus backwards           |
 | `Alt+-`                      | decrease focused section size   |
@@ -512,15 +517,22 @@ characters.
 | `k`, `↑`                     | move selection up by 1            |
 | `g`                          | jump to top of current list       |
 | `G`                          | jump to bottom of current list    |
-| `h`, `←`                     | focus on schemas (if more than 1) |
-| `l`, `→`                     | focus on tables                   |
+| `h`, `←`                     | move focus left (Connections ↔ schemas ↔ tables) |
+| `l`, `→`                     | move focus right (Connections ↔ schemas ↔ tables) |
 | `/`                          | filter tables                     |
 | `Esc`                        | clear filter                      |
 | `Backspace`                  | focus on tables                   |
 | `Enter` when searching       | focus on tables                   |
 | `Enter` with selected schema | focus on tables                   |
-| `Enter` with selected table  | preview table (100 rows)          |
-| `R`                          | reload schemas and tables         |
+| `Enter` with selected table  | preview 100 rows in Results (does not replace the query) |
+| `Enter` with selected connection | switch to that `[db]` profile (current name is a no-op) |
+| `1`                          | preview columns                   |
+| `2`                          | preview constraints (views: schema definition) |
+| `3`                          | preview indexes                   |
+| `4`                          | preview RLS policies              |
+| `d`                          | preview table / view / function DDL |
+| `y`                          | copy schema or object name        |
+| `R`                          | reload schemas and tables (not reconnect) |
 
 <!-- TOC --><a name="query-editor"></a>
 #### query editor
@@ -529,13 +541,34 @@ Long lines wrap at word boundaries (`WordOrGlyph`); tokens wider than the pane
 split so the camera stays on the left. Visual-line (`V`) parks on column 0;
 `$` / `l` / `f` still reach the end of the line.
 
+`$n`, `?`, and `:name` placeholders open a Parameters overlay before
+`F5` / `F9` / `F7`; type SQL fragments (`'text'`, `42`, `NULL`). last
+values stay in memory for this session. Postgres `?` is jsonb, not a
+parameter.
+
+`F2` opens a Consoles list to switch, create, close, or rename in-memory
+scratch buffers. A nested strip appears when more than one is open; click
+to switch. History and Favorites are shared. Consoles die with the process
+(no session restore). New is refused at 10.
+
+Normal `/` is in-buffer search (literal substring, smartcase). `n` / `N` walk
+matches and wrap. `*` searches the ident under the cursor and jumps to the next
+match. `?` is Help, not backward search (Insert `?` types `?`; during `/`, `?`
+is a pattern character). Menu `/` still filters tables; Favorites `/` still
+filters files.
+
 keybindings may not behave exactly like vim. the full list of active
 Vim keybindings in rainfrog can be found at [vim.rs](./src/vim.rs).
 
 | Keybinding        | Description                            |
 | ----------------- | -------------------------------------- |
 | `F5`, `Ctrl+Enter` | Run the statement under the caret      |
+| `F3`              | Jump to the schema object under the caret |
+| `F4`              | Focus the Connections list in Schema   |
 | `F9`              | Run every statement in the buffer      |
+| `F2`              | Scratch consoles (switch, new, close, rename) |
+| `F10`             | Explain the current statement          |
+| `Shift+F10`       | Explain analyze the current statement  |
 | `?`, `F1`         | Help overlay for the focused pane      |
 | `F6`              | Edit query in external editor          |
 | `F7`              | Bypass parser to execute query (cannot rollback, no validation) |
@@ -586,6 +619,9 @@ Vim keybindings in rainfrog can be found at [vim.rs](./src/vim.rs).
 | `gcc` / visual `gc` | Toggle `-- ` comment                 |
 | `f` / `F` / `t` / `T` | Find character on the line          |
 | `;` / `,`         | Repeat / reverse last character find   |
+| `/`               | Incremental in-buffer search (literal, smartcase) |
+| `n` / `N`         | Next / previous search match (wraps)   |
+| `*`               | Next whole-ident match of the word under the cursor |
 | `u`               | Undo                                   |
 | `Ctrl+r`          | Redo                                   |
 | Insert `Ctrl+w`   | Delete the word before the cursor      |
@@ -629,7 +665,7 @@ Vim keybindings in rainfrog can be found at [vim.rs](./src/vim.rs).
 | keybinding                | description                    |
 | ------------------------- | ------------------------------ |
 | `F`                       | maximize results with menu/tabs at minimum size; press again to restore the previous layout |
-| `P`                       | export results to csv          |
+| `P`                       | export selected grid as CSV or JSON (`h` toggles headers) |
 | `o`                       | show the execution Output log  |
 | `r`                       | show the results grid          |
 | `[`                       | previous result tab            |
@@ -658,9 +694,14 @@ Vim keybindings in rainfrog can be found at [vim.rs](./src/vim.rs).
 <!-- TOC --><a name="exports"></a>
 ## exports
 
-query results can be exported to csv. exporting is a blocking action, 
-so be careful about exporting too many rows at once, as it will freeze 
-the application.
+`P` on a result grid opens Export: CSV or JSON of the selected tab.
+headers are on by default; press `h` in the chooser to skip them.
+JSON with headers is an array of objects; without headers it is an
+array of arrays. `y` / `Y` still copy the selection / whole grid to
+the clipboard (aligned table, not CSV/JSON).
+
+exporting 10,000 or more rows still confirms first because the write is
+blocking and can freeze the application. smaller grids write immediately.
 
 the file will be saved in your downloads directory, which is one of the 
 following depending on your os, as determined by

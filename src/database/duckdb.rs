@@ -239,6 +239,12 @@ impl Database for DuckDbDriver {
         where table_schema = '{schema}' and table_name = '{view}'"
     )
   }
+
+  fn preview_table_definition_query(&self, schema: &str, table: &str) -> String {
+    format!(
+      "select sql as definition from duckdb_tables() where schema_name = '{schema}' and table_name = '{table}'"
+    )
+  }
 }
 
 fn run_query(connection: &Connection, query: &str, cancelled: &AtomicBool) -> Result<Rows> {

@@ -25,9 +25,16 @@ pub struct MenuTarget {
   pub kind: MenuItemKind,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Display, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Display, Deserialize)]
 pub enum ExportFormat {
   CSV,
+  JSON,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExplainWrapMode {
+  Plan,
+  Analyze,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Display, Deserialize)]
@@ -48,10 +55,36 @@ pub enum Action {
   SubmitEditorQuery,
   SubmitEditorQueryBypassParser,
   SubmitEditorBuffer,
+  ExplainEditorQuery,
+  ExplainAnalyzeEditorQuery,
   ShowExecuteChooser {
     options: Vec<crate::sql_script::ExecuteChoice>,
     bypass: bool,
+    wrap: Option<ExplainWrapMode>,
   },
+  ExplainUnsupported {
+    sql: String,
+    reason: String,
+  },
+  ShowParameters {
+    sql: Vec<String>,
+    bypass: bool,
+    script: bool,
+  },
+  ShowConsoleChooser, // keybinding unit action (TOML: "ShowConsoleChooser")
+  OpenConsoleChooser {
+    names: Vec<String>,
+    selected: usize,
+  }, // Editor → App (not bindable)
+  SelectConsole(usize),
+  NewConsole,
+  CloseConsole(usize),
+  RenameConsole {
+    index: usize,
+    name: String,
+  }, // App → Editor (not bindable)
+  RecordConsoleLastRun(String), // App → Editor (not bindable)
+  ConsoleCapReached,            // Editor → App (not bindable)
   QueryScript {
     statements: Vec<String>,
     confirmed: bool,
@@ -64,6 +97,7 @@ pub enum Action {
   CloseResultTab,
   ClearExecutionLog,
   TriggerCompletion,
+  NavigateToObject, // keybinding unit action (TOML: "NavigateToObject")
   RequestExternalEditor,
   EditQueryExternally(Vec<String>),
   FormatQuery, // keybinding unit action (TOML: "FormatQuery")
@@ -89,15 +123,17 @@ pub enum Action {
   FocusHistory,
   FocusData,
   FocusFavorites,
+  FocusConnections,
   CycleFocusForwards,
   CycleFocusBackwards,
   IncreaseSectionSize,
   DecreaseSectionSize,
   ToggleDataFullscreen,
   LoadMenu,
+  SwitchConnection(String),
   CopyData(String),
   RequestExportData(i64),
-  ExportData(ExportFormat),
+  ExportData(ExportFormat, bool), // (format, headers)
   ExportDataFinished,
   RequestYankAll(i64),
   YankAll,
@@ -112,6 +148,8 @@ impl Action {
       Action::SubmitEditorQuery => "Run current",
       Action::SubmitEditorQueryBypassParser => "Run without parser",
       Action::SubmitEditorBuffer => "Run buffer",
+      Action::ExplainEditorQuery => "Explain plan",
+      Action::ExplainAnalyzeEditorQuery => "Explain analyze",
       Action::FormatQuery => "Format",
       Action::AbortQuery => "Abort",
       Action::Help => "Help",
@@ -121,6 +159,7 @@ impl Action {
       Action::FocusData => "Focus Results",
       Action::FocusHistory => "Focus History",
       Action::FocusFavorites => "Focus Favorites",
+      Action::FocusConnections => "Connections",
       Action::CycleFocusForwards => "Next pane",
       Action::CycleFocusBackwards => "Previous pane",
       Action::ToggleDataFullscreen => "Toggle fullscreen",
@@ -133,9 +172,11 @@ impl Action {
       Action::CloseResultTab => "Close result",
       Action::ClearExecutionLog => "Clear Output",
       Action::RequestExternalEditor => "External editor",
+      Action::ShowConsoleChooser => "Consoles",
       Action::Quit => "Quit",
       Action::LoadMenu => "Reload Schema",
       Action::TriggerCompletion => "Complete",
+      Action::NavigateToObject => "Go to Object",
       _ => return None,
     })
   }
