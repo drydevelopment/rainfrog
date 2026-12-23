@@ -557,6 +557,12 @@ impl Database for MySqlDriver {
           and routine_name = '{function}'"
     )
   }
+
+  fn preview_table_definition_query(&self, schema: &str, table: &str) -> String {
+    let schema = schema.replace('`', "``");
+    let table = table.replace('`', "``");
+    format!("show create table `{schema}`.`{table}`")
+  }
 }
 
 impl MySqlDriver {

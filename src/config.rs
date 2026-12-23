@@ -204,7 +204,7 @@ pub struct Config {
 }
 
 impl StructuredConnection {
-  pub fn connection_string(&self, driver: Driver, password: Password) -> Result<String> {
+  pub fn connection_string(&self, driver: Driver, password: &Password) -> Result<String> {
     let encoded_password = utf8_percent_encode(password.as_ref(), FRAGMENT);
     match driver {
       Driver::Postgres => Ok(format!(
@@ -912,12 +912,40 @@ mod tests {
           "{chord} must not be a default pane jump in {focus:?}"
         );
       }
+      assert_eq!(
+        keymap.get(&parse_key_sequence("<F4>").unwrap()),
+        Some(&Action::FocusConnections),
+        "missing F4 Connections in {focus:?}"
+      );
     }
+    let popup = c.keybindings.get(&Focus::PopUp).unwrap();
+    assert_eq!(
+      popup.get(&parse_key_sequence("<F4>").unwrap()),
+      None,
+      "F4 must not leave a password popup"
+    );
     let editor = c.keybindings.get(&Focus::Editor).unwrap();
+    assert_eq!(editor.get(&parse_key_sequence("<F2>").unwrap()), Some(&Action::ShowConsoleChooser));
+    assert_eq!(editor.get(&parse_key_sequence("<F3>").unwrap()), Some(&Action::NavigateToObject));
+    assert_eq!(editor.get(&parse_key_sequence("<Ctrl-b>").unwrap()), None);
     assert_eq!(editor.get(&parse_key_sequence("<F5>").unwrap()), Some(&Action::SubmitEditorQuery));
     assert_eq!(
       editor.get(&parse_key_sequence("<Ctrl-enter>").unwrap()),
       Some(&Action::SubmitEditorQuery)
+    );
+    assert_eq!(
+      editor.get(&parse_key_sequence("<F7>").unwrap()),
+      Some(&Action::SubmitEditorQueryBypassParser)
+    );
+    assert_eq!(editor.get(&parse_key_sequence("<F8>").unwrap()), Some(&Action::FormatQuery));
+    assert_eq!(editor.get(&parse_key_sequence("<F9>").unwrap()), Some(&Action::SubmitEditorBuffer));
+    assert_eq!(
+      editor.get(&parse_key_sequence("<F10>").unwrap()),
+      Some(&Action::ExplainEditorQuery)
+    );
+    assert_eq!(
+      editor.get(&parse_key_sequence("<Shift-F10>").unwrap()),
+      Some(&Action::ExplainAnalyzeEditorQuery)
     );
     let data = c.keybindings.get(&Focus::Data).unwrap();
     assert_eq!(data.get(&parse_key_sequence("[").unwrap()), Some(&Action::PrevResultTab));

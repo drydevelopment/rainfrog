@@ -116,6 +116,7 @@ fn help_group(action: &Action) -> &'static str {
     | Action::FocusData
     | Action::FocusHistory
     | Action::FocusFavorites
+    | Action::FocusConnections
     | Action::CycleFocusForwards
     | Action::CycleFocusBackwards
     | Action::ToggleDataFullscreen
@@ -126,18 +127,29 @@ fn help_group(action: &Action) -> &'static str {
     Action::SubmitEditorQuery
     | Action::SubmitEditorQueryBypassParser
     | Action::SubmitEditorBuffer
+    | Action::ExplainEditorQuery
+    | Action::ExplainAnalyzeEditorQuery
     | Action::AbortQuery
     | Action::FormatQuery
     | Action::Help
     | Action::Query(..)
-    | Action::QueryScript { .. } => "Run",
+    | Action::QueryScript { .. }
+    | Action::ShowParameters { .. } => "Run",
     Action::ShowDataOutput
     | Action::ShowDataResults
     | Action::PrevResultTab
     | Action::NextResultTab
     | Action::CloseResultTab
     | Action::ClearExecutionLog => "Results",
+    Action::NavigateToObject => "Schema",
     _ => "Pane",
+  }
+}
+
+fn ensure_section(lines: &mut Vec<String>, heading: &str) {
+  if !lines.iter().any(|line| line == heading) {
+    lines.push(String::new());
+    lines.push(heading.to_owned());
   }
 }
 
@@ -165,13 +177,64 @@ fn help_lines(focus: Focus, config: &Config) -> Vec<String> {
       lines.push(format!("  {}  {}", format_footer_key_hint(&hint), action.help_label()));
     }
   }
+  if focus == Focus::Menu {
+    lines.push(String::new());
+    lines.push("Connections".to_owned());
+    lines.push("  F4  Jump to the Connections list".to_owned());
+    lines.push("  H L  Move between Connections, Schema, and objects".to_owned());
+    lines.push("  ENTER  Switch to the selected profile (current name is a no-op)".to_owned());
+    lines.push("  Y  Copy the focused profile name".to_owned());
+    lines.push("  R  Reload the catalog, not the connection".to_owned());
+    lines.push("  /  Filter tables (ignored from Connections)".to_owned());
+  }
   if focus == Focus::Editor {
+    ensure_section(&mut lines, "Schema");
+    lines.push("  Menu / filters Schema; it is not editor search.".to_owned());
+    lines.push(String::new());
+    lines.push("Parameters".to_owned());
+    lines.push(
+      "  F5 / F9 / F7 open Parameters when the SQL has $n, ?, or :name placeholders.".to_owned(),
+    );
+    lines.push(
+      "  Values are SQL fragments ('text', 42, NULL, now()). Last values stay in memory this session."
+        .to_owned(),
+    );
+    lines.push("  TAB / arrows move fields; j/k insert. ESC cancels.".to_owned());
+    lines.push(String::new());
+    lines.push("Consoles".to_owned());
+    lines.push(
+      "  F2  list to switch, create, close, or rename. Click the strip when more than one is open."
+        .to_owned(),
+    );
+    lines.push(
+      "  History and Favorites are shared. Consoles die with the process (no session restore)."
+        .to_owned(),
+    );
     lines.push(String::new());
     lines.push("Vim".to_owned());
     lines.push("  h j k l  motions; w/b/e words; V visual-line; yy/dd/p yank/cut/put".to_owned());
     lines.push("  j/k move by line; J joins; p pastes after, P before".to_owned());
+    lines.push("  / n N  literal search (smartcase); * next ident. ? is Help.".to_owned());
     lines.push("  Insert: ESC normal. F1 opens Help (`?` inserts a question mark).".to_owned());
     lines.push("  Insert `:` types a colon (`::int`, `:id`).".to_owned());
+  }
+  if focus == Focus::Menu {
+    ensure_section(&mut lines, "Preview");
+    lines.push("  ENTER  Rows (functions: Schema Definition)".to_owned());
+    lines.push("  1  Columns".to_owned());
+    lines.push("  2  Constraints (views: Schema Definition)".to_owned());
+    lines.push("  3  Indexes".to_owned());
+    lines.push("  4  RLS Policies".to_owned());
+    lines.push("  D  DDL".to_owned());
+    lines.push("  Y  Copy Name".to_owned());
+    lines.push("  /  Filter".to_owned());
+  }
+  if focus == Focus::Data {
+    lines.push(String::new());
+    lines.push("Export".to_owned());
+    lines
+      .push("  P  CSV or JSON of the selected grid; h in the chooser toggles headers".to_owned());
+    lines.push("  Hang confirm only at 10,000+ rows. y/Y still copy to the clipboard.".to_owned());
   }
   lines.push(String::new());
   lines.push("Theme".to_owned());
@@ -195,7 +258,19 @@ mod tests {
     assert!(body.contains("Query editor"));
     assert!(body.contains("Run current"));
     assert!(body.contains("F5"));
+    assert!(body.contains("F4"));
+    assert!(body.contains("Connections"));
     assert!(body.contains("CTRL + ENTER"));
+    assert!(body.contains("Parameters"));
+    assert!(body.contains("$n"));
+    assert!(body.contains("SQL fragments"));
+    assert!(body.contains("Explain plan"));
+    assert!(body.contains("Explain analyze"));
+    assert!(body.contains("F10"));
+    assert!(body.contains("SHIFT + F10"));
+    assert!(body.contains("Consoles"));
+    assert!(body.contains("F2"));
+    assert!(body.contains("no session restore"));
     assert!(!body.contains("SubmitEditorQuery"));
     assert!(!body.contains("ShowCommandPalette"));
     assert!(body.contains("Commands"));
@@ -203,8 +278,71 @@ mod tests {
     assert!(body.contains("Toggle Schema"));
     assert!(body.contains("[theme]"));
     assert!(body.contains("Insert `:` types a colon"));
+    assert!(!body.contains("SwitchConnection"));
+    assert!(!body.contains("ExplainEditorQuery"));
+    assert!(!body.contains("ExplainAnalyzeEditorQuery"));
     assert!(!body.contains("src/vim.rs"));
     assert!(body.contains("  h j k l"));
+    assert!(body.contains("Go to Object"));
+    assert!(body.contains("F3"));
+    assert!(body.contains("Menu / filters Schema"));
+    assert!(!body.contains("NavigateToObject"));
+  }
+
+  #[test]
+  fn help_schema_lists_preview_keys() {
+    let config: Config = toml::from_str(default_config_contents()).unwrap();
+    let help = Help::new(Focus::Menu, &config);
+    let body = help.lines.join("\n");
+    assert!(body.contains("Schema"));
+    assert!(body.contains("DDL"));
+    assert!(body.contains("  D  DDL"));
+    assert!(body.contains("  1  Columns"));
+    assert!(body.contains("  4  RLS Policies"));
+    assert!(body.contains("  Y  Copy Name"));
+    assert!(body.contains("  /  Filter"));
+    assert!(!body.contains("NavigateToObject"));
+    assert!(!body.contains("Go to Object"));
+  }
+
+  #[test]
+  fn results_help_documents_csv_json_export() {
+    let config: Config = toml::from_str(default_config_contents()).unwrap();
+    let help = Help::new(Focus::Data, &config);
+    let body = help.lines.join("\n");
+    assert!(body.contains("Results"));
+    assert!(body.contains("Export"));
+    assert!(body.contains("  P  CSV or JSON"));
+    assert!(body.contains("headers"));
+    assert!(body.contains("10,000"));
+  }
+
+  #[test]
+  fn help_schema_lists_connections_keys() {
+    let config: Config = toml::from_str(default_config_contents()).unwrap();
+    let help = Help::new(Focus::Menu, &config);
+    let body = help.lines.join("\n");
+    assert!(body.contains("Schema"));
+    assert!(body.contains("Connections"));
+    assert!(body.contains("F4"));
+    assert!(body.contains("Jump to the Connections list"));
+    assert!(body.contains("H L"));
+    assert!(body.contains("ENTER"));
+    assert!(!body.contains("SwitchConnection"));
+    assert!(!body.contains("FocusConnections"));
+  }
+
+  #[test]
+  fn help_documents_query_editor_search() {
+    let config: Config = toml::from_str(default_config_contents()).unwrap();
+    let help = Help::new(Focus::Editor, &config);
+    let body = help.lines.join("\n");
+    assert!(body.contains("/ n N"));
+    assert!(body.contains("literal search (smartcase)"));
+    assert!(body.contains("F1 opens Help"));
+    assert!(body.contains("`?` inserts a question mark"));
+    assert!(!body.contains("set_search_pattern"));
+    assert!(!body.contains("NavigateToObject"));
   }
 
   #[test]
