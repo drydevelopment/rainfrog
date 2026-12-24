@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| **Status** | In progress (PR 4) |
+| **Status** | Implemented in v0.4.7-dry.1 via #3–#6; visual-line/wrap follow-ups in v0.4.7-dry.2 |
 | **Author** | Doug Yoder (`drydevelopment`) |
 | **Date** | 2026-12-18 |
 | **Audience** | Maintainers of the `drydevelopment/rainfrog` fork |
