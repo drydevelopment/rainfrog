@@ -8,6 +8,10 @@ Fork versions are `{upstream}-dry.N` (for example `0.4.7-dry.1`): fork cut `N` o
 
 ## [Unreleased]
 
+## [0.4.7-dry.8] - 2026-12-23
+
+Eighth drydevelopment cut, based on upstream 0.4.7. Clickable Results chrome, History preview and run, and `--url` profile matching.
+
 ### Added
 
 - Results and Output titles are clickable (including from the query editor); the first click on a result tab also selects it ([#62](https://github.com/drydevelopment/rainfrog/pull/62)).
