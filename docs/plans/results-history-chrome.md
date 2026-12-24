@@ -2,15 +2,15 @@
 
 | Field | Value |
 | --- | --- |
-| **Status** | In progress |
+| **Status** | Implemented in v0.4.7-dry.8 via #62 |
 | **Author** | Doug Yoder (`drydevelopment`) |
 | **Date** | 2026-12-23 |
 | **Audience** | Maintainers of the `drydevelopment/rainfrog` fork |
-| **Epic** | Results / Output / History chrome (no GitHub issue yet) |
+| **Epic** | No GitHub epic. Shipped as [#62](https://github.com/drydevelopment/rainfrog/pull/62). |
 | **Crate** | `rainfrog` 0.4.7-dry.7 (Rust 2024 edition, `rust-version = "1.89"`) |
 | **License** | MIT (original copyright retained; crate/binary name unchanged) |
 | **Upstream** | `achristmascarl/rainfrog` no longer accepts external PRs. This work lives on the fork and must stay mergeable with `upstream/main`. |
-| **Release** | Next user-facing cut after this lands via `make fork-release`. |
+| **Release** | Shipped in [v0.4.7-dry.8](https://github.com/drydevelopment/rainfrog/releases/tag/v0.4.7-dry.8). |
 
 ---
 

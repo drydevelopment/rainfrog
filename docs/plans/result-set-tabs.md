@@ -2,7 +2,7 @@
 
 | Field | Value |
 | --- | --- |
-| **Status** | In progress (PR 3) |
+| **Status** | Implemented in v0.4.7-dry.4 via #26–#28 |
 | **Author** | Doug Yoder (`drydevelopment`) |
 | **Date** | 2026-12-20 |
 | **Audience** | Maintainers of the `drydevelopment/rainfrog` fork |
@@ -10,7 +10,7 @@
 | **Crate** | `rainfrog` 0.4.7-dry.3 (Rust 2024 edition, `rust-version = "1.89"`) |
 | **License** | MIT (original copyright retained; crate/binary name unchanged) |
 | **Upstream** | `achristmascarl/rainfrog` no longer accepts external PRs. This work lives on the fork and must stay mergeable with `upstream/main`. |
-| **Release** | Next user-facing cut after `0.4.7-dry.3` (expected `0.4.7-dry.4`) via `make fork-release`. |
+| **Release** | Shipped in [v0.4.7-dry.4](https://github.com/drydevelopment/rainfrog/releases/tag/v0.4.7-dry.4). |
 
 ---
 
