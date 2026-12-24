@@ -1169,6 +1169,19 @@ mod tests {
       editor.get(&parse_key_sequence("<Shift-F10>").unwrap()),
       Some(&Action::ExplainAnalyzeEditorQuery)
     );
+    let history = c.keybindings.get(&Focus::History).unwrap();
+    assert_eq!(
+      history.get(&parse_key_sequence("<Enter>").unwrap()),
+      Some(&Action::SubmitHistoryQuery)
+    );
+    assert_eq!(
+      history.get(&parse_key_sequence("<F5>").unwrap()),
+      Some(&Action::SubmitHistoryQuery)
+    );
+    assert_eq!(
+      history.get(&parse_key_sequence("<Ctrl-enter>").unwrap()),
+      Some(&Action::SubmitHistoryQuery)
+    );
     let data = c.keybindings.get(&Focus::Data).unwrap();
     assert_eq!(data.get(&parse_key_sequence("[").unwrap()), Some(&Action::PrevResultTab));
     assert_eq!(data.get(&parse_key_sequence("]").unwrap()), Some(&Action::NextResultTab));

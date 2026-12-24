@@ -127,6 +127,7 @@ fn help_group(action: &Action) -> &'static str {
     Action::SubmitEditorQuery
     | Action::SubmitEditorQueryBypassParser
     | Action::SubmitEditorBuffer
+    | Action::SubmitHistoryQuery
     | Action::ExplainEditorQuery
     | Action::ExplainAnalyzeEditorQuery
     | Action::AbortQuery
@@ -232,7 +233,20 @@ fn help_lines(focus: Focus, config: &Config) -> Vec<String> {
     lines.push("  Y  Copy Name".to_owned());
     lines.push("  /  Filter".to_owned());
   }
+  if focus == Focus::History {
+    lines.push(String::new());
+    lines.push("Preview".to_owned());
+    lines.push("  ENTER / F5  Run the selected query (write confirms still apply).".to_owned());
+    lines.push(
+      "  Right pane is a sqlformat preview. y / I / Run use that text, not the stored one-liner."
+        .to_owned(),
+    );
+  }
   if focus == Focus::Data {
+    lines.push(String::new());
+    lines.push("Grid".to_owned());
+    lines.push("  Click a cell to select it; click # to select the row. y copies.".to_owned());
+    lines.push("  The # column is a row number and is not exported.".to_owned());
     lines.push(String::new());
     lines.push("Export".to_owned());
     lines
@@ -319,11 +333,26 @@ mod tests {
   }
 
   #[test]
+  fn help_history_lists_run_and_preview() {
+    let config: Config = toml::from_str(default_config_contents()).unwrap();
+    let help = Help::new(Focus::History, &config);
+    let body = help.lines.join("\n");
+    assert!(body.contains("History"));
+    assert!(body.contains("Run selected"));
+    assert!(body.contains("ENTER"));
+    assert!(body.contains("F5"));
+    assert!(body.contains("sqlformat preview"));
+    assert!(!body.contains("SubmitHistoryQuery"));
+  }
+
+  #[test]
   fn results_help_documents_csv_json_export() {
     let config: Config = toml::from_str(default_config_contents()).unwrap();
     let help = Help::new(Focus::Data, &config);
     let body = help.lines.join("\n");
     assert!(body.contains("Results"));
+    assert!(body.contains("Grid"));
+    assert!(body.contains("Click a cell"));
     assert!(body.contains("Export"));
     assert!(body.contains("  P  CSV or JSON"));
     assert!(body.contains("headers"));

@@ -472,8 +472,16 @@ fn footer_help_parts(
           });
         }
       },
-      Focus::History | Focus::Favorites => actions
-        .push(FooterAction { keys: "I".to_owned(), label: "Edit  Y Copy  D Delete".to_owned() }),
+      Focus::History => {
+        actions.push(FooterAction {
+          keys: "ENTER".to_owned(),
+          label: "Run  I Edit  Y Copy  D Clear".to_owned(),
+        });
+      },
+      Focus::Favorites => {
+        actions
+          .push(FooterAction { keys: "I".to_owned(), label: "Edit  Y Copy  D Delete".to_owned() });
+      },
       Focus::PopUp => {
         actions.push(FooterAction { keys: "ESC".to_owned(), label: "Cancel".to_owned() })
       },
@@ -1284,6 +1292,7 @@ impl App {
     self.components.history.register_config_handler(self.config.clone())?;
     self.components.data.register_config_handler(self.config.clone())?;
     self.components.favorites.register_config_handler(self.config.clone())?;
+    self.components.menu.select_current_connection(self.state.connection_name.as_deref());
 
     let size = tui.size()?;
     self.components.menu.init(Rect { width: size.width, height: size.height, x: 0, y: 0 })?;
@@ -2613,6 +2622,16 @@ mod tests {
     let output = footer_help_text(&config, Focus::Data, false, "", Some("Output"));
     assert!(output.contains("Results"));
     assert!(output.contains("Clear"));
+    let history = footer_help_text(&config, Focus::History, false, "", None);
+    assert!(history.contains("ENTER"));
+    assert!(history.contains("Run"));
+    assert!(history.contains("I Edit"));
+    assert!(history.contains("D Clear"));
+    assert!(!history.contains("D Delete"));
+    let favorites = footer_help_text(&config, Focus::Favorites, false, "", None);
+    assert!(favorites.contains("I Edit"));
+    assert!(favorites.contains("D Delete"));
+    assert!(!favorites.contains("D Clear"));
     let search =
       footer_help_text_with_search(&config, Focus::Editor, false, "", Some("/foo"), Some("foo"));
     assert!(search.contains("/foo"));

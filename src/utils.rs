@@ -1,7 +1,9 @@
 use std::path::{Path, PathBuf};
 
+use better_panic as _;
 use color_eyre::eyre::Result;
 use directories::{ProjectDirs, UserDirs};
+use human_panic as _;
 use lazy_static::lazy_static;
 use tracing::error;
 use tracing_error::ErrorLayer;

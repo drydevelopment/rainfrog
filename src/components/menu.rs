@@ -62,6 +62,7 @@ pub trait SettableTableList<'a> {
 
 pub trait MenuComponent<'a>: Component + SettableTableList<'a> {
   fn focus_connections(&mut self, current: Option<&str>);
+  fn select_current_connection(&mut self, current: Option<&str>);
   fn connections_focused(&self) -> bool;
   fn focused_connection_name(&self) -> Option<String>;
   fn select_object(&mut self, object: &ObjectRef) -> bool;
@@ -671,6 +672,10 @@ impl MenuComponent<'_> for Menu {
       return;
     }
     self.menu_focus = MenuFocus::Connections;
+    self.select_current_connection(current);
+  }
+
+  fn select_current_connection(&mut self, current: Option<&str>) {
     if let Some(name) = current
       && let Some(index) = self.connection_names().iter().position(|n| n == name)
     {
@@ -1435,6 +1440,18 @@ mod tests {
   #[test]
   fn current_connection_is_marked() {
     let mut menu = menu_with_schemas_and_dbs(&["public"], &["alpha", "zeta"]);
+    let rendered = render_menu(&mut menu, &menu_state(Some("zeta")));
+    assert!(rendered.contains("● zeta"));
+  }
+
+  #[test]
+  fn select_current_connection_sets_index_without_focusing() {
+    let mut menu = menu_with_schemas_and_dbs(&["public"], &["alpha", "zeta"]);
+    assert!(!menu.connections_focused());
+    assert_eq!(menu.focused_connection_name().as_deref(), Some("alpha"));
+    menu.select_current_connection(Some("zeta"));
+    assert!(!menu.connections_focused());
+    assert_eq!(menu.focused_connection_name().as_deref(), Some("zeta"));
     let rendered = render_menu(&mut menu, &menu_state(Some("zeta")));
     assert!(rendered.contains("● zeta"));
   }
