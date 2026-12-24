@@ -39,6 +39,17 @@ const RESULT_TAB_DIVIDER: &str = " ";
 const MAX_RESULT_TABS: usize = 10;
 const RESULT_TAB_LABEL_MAX_COLS: usize = 24;
 
+const TITLE_ICON: &str = " 󰆼 ";
+const TITLE_RESULTS: &str = "Results";
+const TITLE_DIVIDER: &str = " | ";
+const RESULT_TAB_LEFT_CHEVRON: &str = "‹ ";
+const RESULT_TAB_RIGHT_CHEVRON: &str = " ›";
+
+fn row_number_width(row_count: usize) -> u16 {
+  let digits = row_count.max(1).ilog10() + 1;
+  (digits as u16).saturating_add(1).max(2)
+}
+
 fn is_single_column_explain(statement_type: &Option<Statement>, rows: &Rows) -> bool {
   matches!(statement_type, Some(Statement::Explain { .. })) && rows.headers.len() < 2
 }
@@ -175,6 +186,77 @@ fn result_tab_at(tabs_area: Rect, titles: &[impl AsRef<str>], column: u16) -> Op
   None
 }
 
+fn title_span_width(text: &str) -> u16 {
+  UnicodeWidthStr::width(text) as u16
+}
+
+/// Hit boxes for `Results` (including the nerd-font icon) and `Output` on the
+/// Data pane Block title row (`area.y`, after the left border).
+fn data_title_hit_rects(area: Rect, output_label: &str) -> (Rect, Rect) {
+  let y = area.y;
+  let mut x = area.x.saturating_add(1);
+  let results_width = title_span_width(TITLE_ICON).saturating_add(title_span_width(TITLE_RESULTS));
+  let results = Rect::new(x, y, results_width, 1);
+  x = x.saturating_add(results_width).saturating_add(title_span_width(TITLE_DIVIDER));
+  let output = Rect::new(x, y, title_span_width(output_label), 1);
+  (results, output)
+}
+
+fn output_title_label(app_state: &AppState) -> String {
+  match app_state.script_progress {
+    Some((current, total)) => format!("Output {current}/{total}"),
+    None => "Output".to_owned(),
+  }
+}
+
+fn tab_segment_width(title: &str, trailing_divider: bool) -> usize {
+  let mut width = UnicodeWidthStr::width(RESULT_TAB_PADDING_LEFT)
+    .saturating_add(UnicodeWidthStr::width(title))
+    .saturating_add(UnicodeWidthStr::width(RESULT_TAB_PADDING_RIGHT));
+  if trailing_divider {
+    width = width.saturating_add(UnicodeWidthStr::width(RESULT_TAB_DIVIDER));
+  }
+  width
+}
+
+fn result_tab_window_width(titles: &[impl AsRef<str>], start: usize, end: usize) -> usize {
+  let mut used = 0usize;
+  if start > 0 {
+    used = used.saturating_add(UnicodeWidthStr::width(RESULT_TAB_LEFT_CHEVRON));
+  }
+  if end > start {
+    let last = end.saturating_sub(1);
+    for (i, title) in titles.iter().enumerate().take(end).skip(start) {
+      used = used.saturating_add(tab_segment_width(title.as_ref(), i != last));
+    }
+  }
+  if end < titles.len() {
+    used = used.saturating_add(UnicodeWidthStr::width(RESULT_TAB_RIGHT_CHEVRON));
+  }
+  used
+}
+
+/// Visible `[start, end)` that always includes `selected`. Grows left first so
+/// the newest tab stays the rightmost visible tab when it is selected.
+fn result_tab_window(titles: &[impl AsRef<str>], selected: usize, width: u16) -> (usize, usize) {
+  let len = titles.len();
+  if len == 0 {
+    return (0, 0);
+  }
+  let selected = selected.min(len.saturating_sub(1));
+  let mut start = selected;
+  let mut end = selected.saturating_add(1);
+  while start > 0 && result_tab_window_width(titles, start.saturating_sub(1), end) <= width as usize
+  {
+    start = start.saturating_sub(1);
+  }
+  while end < len && result_tab_window_width(titles, start, end.saturating_add(1)) <= width as usize
+  {
+    end = end.saturating_add(1);
+  }
+  (start, end)
+}
+
 #[derive(Default)]
 pub struct Data<'a> {
   command_tx: Option<UnboundedSender<Action>>,
@@ -185,6 +267,12 @@ pub struct Data<'a> {
   view: DataPaneView,
   output_offset: u16,
   tab_strip: Option<Rect>,
+  tab_start: usize,
+  tab_end: usize,
+  left_chevron: Option<Rect>,
+  right_chevron: Option<Rect>,
+  results_title: Option<Rect>,
+  output_title: Option<Rect>,
   next_tab_number: usize,
   pending_tab_sql: Option<String>,
 }
@@ -243,6 +331,12 @@ impl<'a> Data<'a> {
       selected: 0,
       overlay: DataState::Blank,
       tab_strip: None,
+      tab_start: 0,
+      tab_end: 0,
+      left_chevron: None,
+      right_chevron: None,
+      results_title: None,
+      output_title: None,
       next_tab_number: 1,
       pending_tab_sql: None,
     }
@@ -264,6 +358,30 @@ impl<'a> Data<'a> {
 
   fn tab_titles(&self) -> Vec<String> {
     self.tabs.iter().map(|tab| tab.label.clone()).collect()
+  }
+
+  fn visible_tab_titles(&self) -> Vec<String> {
+    let start = self.tab_start.min(self.tabs.len());
+    let end = self.tab_end.min(self.tabs.len()).max(start);
+    self.tabs[start..end].iter().map(|tab| tab.label.clone()).collect()
+  }
+
+  fn store_title_hits(&mut self, area: Rect, app_state: &AppState) {
+    let (results, output) = data_title_hit_rects(area, &output_title_label(app_state));
+    self.results_title = Some(results);
+    self.output_title = Some(output);
+  }
+
+  fn clear_strip_hits(&mut self) {
+    self.tab_strip = None;
+    self.left_chevron = None;
+    self.right_chevron = None;
+    self.tab_start = 0;
+    self.tab_end = 0;
+  }
+
+  fn focus_data_if_needed(app_state: &AppState) -> Option<Action> {
+    if app_state.focus == Focus::Data { None } else { Some(Action::FocusData) }
   }
 
   fn push_result_tab(&mut self, mut tab: ResultTab<'a>) {
@@ -574,7 +692,10 @@ impl<'a> Data<'a> {
               tab.scrollable.transition_selection_mode(Some(SelectionMode::Copied));
             },
             Some(SelectionMode::Cell) => {
-              if let Some(cell) = row.get(x) {
+              if tab.scrollable.is_gutter_selected() {
+                tx.send(Action::CopyData((y + 1).to_string()))?;
+                tab.scrollable.transition_selection_mode(Some(SelectionMode::Copied));
+              } else if let Some(cell) = row.get(x) {
                 tx.send(Action::CopyData(cell.clone()))?;
                 tab.scrollable.transition_selection_mode(Some(SelectionMode::Copied));
               }
@@ -607,10 +728,14 @@ impl<'a> Data<'a> {
           format!(" (row {} of {})", y.saturating_add(1), rows.len())
         },
         Some(SelectionMode::Cell) => {
-          let cell = row
-            .and_then(|row| row.get(x))
-            .map(|c| Self::preview_text(c, TITLE_CELL_PREVIEW_MAX_CHARS))
-            .unwrap_or_default();
+          let cell = if tab.scrollable.is_gutter_selected() {
+            (y.saturating_add(1)).to_string()
+          } else {
+            row
+              .and_then(|row| row.get(x))
+              .map(|c| Self::preview_text(c, TITLE_CELL_PREVIEW_MAX_CHARS))
+              .unwrap_or_default()
+          };
           format!(" (row {} of {}) - {} ", y.saturating_add(1), rows.len(), cell)
         },
         Some(SelectionMode::Copied) => format!(" ({} rows) - copied! ", rows.len()),
@@ -629,14 +754,11 @@ impl<'a> Data<'a> {
       if self.view == DataPaneView::Results { Style::new().reversed() } else { Style::new().dim() };
     let output_style =
       if self.view == DataPaneView::Output { Style::new().reversed() } else { Style::new().dim() };
-    let output_label = match app_state.script_progress {
-      Some((current, total)) => format!("Output {current}/{total}"),
-      None => "Output".to_owned(),
-    };
+    let output_label = output_title_label(app_state);
     let mut spans = vec![
-      Span::raw(" 󰆼 "),
-      Span::styled("Results", results_style),
-      Span::raw(" | "),
+      Span::raw(TITLE_ICON),
+      Span::styled(TITLE_RESULTS, results_style),
+      Span::raw(TITLE_DIVIDER),
       Span::styled(output_label, output_style),
       Span::raw(focus_hint.to_owned()),
     ];
@@ -682,35 +804,36 @@ impl<'a> SettableDataTable<'a> for Data<'a> {
           let row_bottom_margin: u16 = if row_spacing_enabled { 1 } else { 0 };
           let header_height: u16 = 2;
           let data_row_offset = header_height.saturating_add(row_bottom_margin);
-          let column_widths = self.column_widths(&rows);
-          let header_row = Row::new(
-            rows
-              .headers
-              .iter()
-              .enumerate()
-              .map(|(index, h)| {
-                let col_width =
-                  column_widths.get(index).copied().unwrap_or(MAX_COLUMN_WIDTH) as usize;
-                let header_name = Self::clamp_render_text(&h.name, col_width);
-                let header_type = Self::clamp_render_text(&h.type_name, col_width);
-                Cell::from(format!("{header_name}\n{header_type}"))
-              })
-              .collect::<Vec<Cell>>(),
-          )
-          .height(header_height)
-          .bottom_margin(row_bottom_margin);
-          let value_rows = rows.rows.iter().map(|r| {
-            Row::new(
-              r.iter()
-                .enumerate()
-                .map(|(index, value)| {
-                  let col_width =
-                    column_widths.get(index).copied().unwrap_or(MAX_COLUMN_WIDTH) as usize;
-                  Self::clamp_render_text(value, col_width)
-                })
-                .collect::<Vec<String>>(),
-            )
-            .bottom_margin(row_bottom_margin)
+          let row_stride = 1_u16.saturating_add(row_bottom_margin);
+          let gutter_width = row_number_width(rows.rows.len());
+          let mut column_widths = vec![gutter_width];
+          column_widths.extend(self.column_widths(&rows));
+          let line_number = self.config.theme.line_number;
+          let mut header_cells = vec![Cell::from(Text::from(vec![
+            Line::styled("#", Style::default().fg(line_number)),
+            Line::default(),
+          ]))];
+          header_cells.extend(rows.headers.iter().enumerate().map(|(index, h)| {
+            let col_width =
+              column_widths.get(index + 1).copied().unwrap_or(MAX_COLUMN_WIDTH) as usize;
+            let header_name = Self::clamp_render_text(&h.name, col_width);
+            let header_type = Self::clamp_render_text(&h.type_name, col_width);
+            Cell::from(format!("{header_name}\n{header_type}"))
+          }));
+          let header_row =
+            Row::new(header_cells).height(header_height).bottom_margin(row_bottom_margin);
+          let gutter_digits = gutter_width as usize;
+          let value_rows = rows.rows.iter().enumerate().map(|(row_index, r)| {
+            let mut cells = vec![Cell::from(Span::styled(
+              format!("{:>width$}", row_index + 1, width = gutter_digits),
+              Style::default().fg(line_number),
+            ))];
+            cells.extend(r.iter().enumerate().map(|(index, value)| {
+              let col_width =
+                column_widths.get(index + 1).copied().unwrap_or(MAX_COLUMN_WIDTH) as usize;
+              Cell::from(Self::clamp_render_text(value, col_width))
+            }));
+            Row::new(cells).bottom_margin(row_bottom_margin)
           });
           let buf_table = Table::new(value_rows, column_widths.clone())
             .header(header_row)
@@ -719,7 +842,14 @@ impl<'a> SettableDataTable<'a> for Data<'a> {
             .row_highlight_style(
               Style::default().fg(self.config.theme.selection).reversed().bold(),
             );
-          tab.scrollable.set_table(buf_table, column_widths, rows.rows.len(), data_row_offset);
+          tab.scrollable.set_table(
+            buf_table,
+            column_widths,
+            rows.rows.len(),
+            data_row_offset,
+            row_stride,
+            true,
+          );
           tab.state = DataState::HasResults(rows);
           self.push_result_tab(tab);
           true
@@ -796,6 +926,56 @@ impl Component for Data<'_> {
     mouse: crossterm::event::MouseEvent,
     app_state: &AppState,
   ) -> Result<Option<Action>> {
+    let position = Position::new(mouse.column, mouse.row);
+    if matches!(mouse.kind, MouseEventKind::Up(_)) {
+      if let Some(rect) = self.results_title
+        && rect.contains(position)
+      {
+        self.view = DataPaneView::Results;
+        return Ok(Self::focus_data_if_needed(app_state));
+      }
+      if let Some(rect) = self.output_title
+        && rect.contains(position)
+      {
+        self.view = DataPaneView::Output;
+        self.output_offset = u16::MAX;
+        return Ok(Self::focus_data_if_needed(app_state));
+      }
+      if self.view == DataPaneView::Results && !self.tabs.is_empty() {
+        if let Some(left) = self.left_chevron
+          && left.contains(position)
+          && self.tab_start > 0
+        {
+          self.select_result_tab(self.tab_start.saturating_sub(1));
+          return Ok(Self::focus_data_if_needed(app_state));
+        }
+        if let Some(right) = self.right_chevron
+          && right.contains(position)
+          && self.tab_end < self.tabs.len()
+        {
+          self.select_result_tab(self.tab_end);
+          return Ok(Self::focus_data_if_needed(app_state));
+        }
+        if let Some(strip) = self.tab_strip
+          && strip.contains(position)
+        {
+          let titles = self.visible_tab_titles();
+          if let Some(index) = result_tab_at(strip, &titles, mouse.column) {
+            self.select_result_tab(self.tab_start.saturating_add(index));
+            return Ok(Self::focus_data_if_needed(app_state));
+          }
+        }
+      }
+      if self.view == DataPaneView::Results
+        && !self.should_show_overlay()
+        && let Some(tab) = self.tabs.get_mut(self.selected)
+        && matches!(tab.state, DataState::HasResults(_))
+        && let Some(hit) = tab.scrollable.hit_test(mouse.column, mouse.row)
+      {
+        tab.scrollable.select_hit(hit);
+        return Ok(Self::focus_data_if_needed(app_state));
+      }
+    }
     if app_state.focus != Focus::Data {
       return Ok(None);
     }
@@ -811,16 +991,6 @@ impl Component for Data<'_> {
       },
       MouseEventKind::ScrollRight => {
         self.scroll(ScrollDirection::Right);
-      },
-      MouseEventKind::Up(_) if self.view == DataPaneView::Results && !self.tabs.is_empty() => {
-        if let Some(strip) = self.tab_strip
-          && strip.contains(Position::new(mouse.column, mouse.row))
-        {
-          let titles = self.tab_titles();
-          if let Some(index) = result_tab_at(strip, &titles, mouse.column) {
-            self.select_result_tab(index);
-          }
-        }
       },
       _ => {},
     };
@@ -1043,7 +1213,9 @@ impl Component for Data<'_> {
       .keybindings
       .hint_for_action(app_state.focus, &Action::FocusData, "<alt+3>")
       .map_or_else(String::new, |hint| format!(" {}", format_footer_key_hint(&hint)));
+    self.store_title_hits(area, app_state);
     if self.view == DataPaneView::Output {
+      self.clear_strip_hits();
       let block = Block::default()
         .borders(Borders::ALL)
         .border_style(app_state.theme.focused_border(focused))
@@ -1071,21 +1243,14 @@ impl Component for Data<'_> {
     f.render_widget(block, area);
 
     let content = if self.tabs.is_empty() {
-      self.tab_strip = None;
+      self.clear_strip_hits();
       inner_area
     } else {
       let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(1), Constraint::Fill(1)])
         .split(inner_area);
-      self.tab_strip = Some(chunks[0]);
-      let titles = self.tab_titles();
-      let tabs = Tabs::new(titles)
-        .highlight_style(Style::new().fg(app_state.theme.focus).reversed())
-        .select(self.selected.min(self.tabs.len().saturating_sub(1)))
-        .padding(RESULT_TAB_PADDING_LEFT, RESULT_TAB_PADDING_RIGHT)
-        .divider(RESULT_TAB_DIVIDER);
-      f.render_widget(tabs, chunks[0]);
+      self.draw_result_tab_strip(f, chunks[0], app_state);
       chunks[1]
     };
 
@@ -1103,6 +1268,56 @@ impl Component for Data<'_> {
 }
 
 impl<'a> Data<'a> {
+  fn draw_result_tab_strip(&mut self, f: &mut Frame<'_>, area: Rect, app_state: &AppState) {
+    let titles = self.tab_titles();
+    let (start, end) = result_tab_window(&titles, self.selected, area.width);
+    self.tab_start = start;
+    self.tab_end = end;
+    let show_left = start > 0;
+    let show_right = end < titles.len();
+    let mut constraints = Vec::new();
+    if show_left {
+      constraints.push(Constraint::Length(title_span_width(RESULT_TAB_LEFT_CHEVRON)));
+    }
+    constraints.push(Constraint::Fill(1));
+    if show_right {
+      constraints.push(Constraint::Length(title_span_width(RESULT_TAB_RIGHT_CHEVRON)));
+    }
+    let parts =
+      Layout::default().direction(Direction::Horizontal).constraints(constraints).split(area);
+    let mut part = 0usize;
+    if show_left {
+      self.left_chevron = Some(parts[part]);
+      f.render_widget(
+        Paragraph::new(RESULT_TAB_LEFT_CHEVRON).style(Style::new().fg(app_state.theme.muted)),
+        parts[part],
+      );
+      part += 1;
+    } else {
+      self.left_chevron = None;
+    }
+    let strip = parts[part];
+    self.tab_strip = Some(strip);
+    if show_right {
+      let right = part.saturating_add(1);
+      self.right_chevron = Some(parts[right]);
+      f.render_widget(
+        Paragraph::new(RESULT_TAB_RIGHT_CHEVRON).style(Style::new().fg(app_state.theme.muted)),
+        parts[right],
+      );
+    } else {
+      self.right_chevron = None;
+    }
+    let visible = self.visible_tab_titles();
+    let selected = self.selected.saturating_sub(start);
+    let tabs = Tabs::new(visible)
+      .highlight_style(Style::new().fg(app_state.theme.focus).reversed())
+      .select(selected.min(end.saturating_sub(start).saturating_sub(1)))
+      .padding(RESULT_TAB_PADDING_LEFT, RESULT_TAB_PADDING_RIGHT)
+      .divider(RESULT_TAB_DIVIDER);
+    f.render_widget(tabs, strip);
+  }
+
   fn clamp_explain_offsets(&mut self, area: Rect) {
     let Some(tab) = self.selected_tab_mut() else {
       return;
@@ -1411,10 +1626,12 @@ mod tests {
     assert!(rendered.contains("café"));
     // Wide characters occupy two cells. The second column starts after the
     // seven-cell compact name column and the configured inter-column spacing.
+    let gutter = row_number_width(2);
+    let name_x = 1 + gutter + COLUMN_SPACING;
     let japanese_row =
-      (0..12).find(|&y| buffer.cell(Position::new(1, y)).unwrap().symbol() == "日").unwrap();
+      (0..12).find(|&y| buffer.cell(Position::new(name_x, y)).unwrap().symbol() == "日").unwrap();
     assert_eq!(
-      buffer.cell(Position::new(1 + 7 + COLUMN_SPACING, japanese_row)).unwrap().symbol(),
+      buffer.cell(Position::new(name_x + 7 + COLUMN_SPACING, japanese_row)).unwrap().symbol(),
       family
     );
     assert_eq!(buffer.content.iter().filter(|cell| cell.symbol() == "日").count(), 19);
@@ -1721,6 +1938,89 @@ mod tests {
   }
 
   #[test]
+  fn clicking_results_output_title_switches_view_from_editor() {
+    let mut data = Data::new();
+    data.set_data_state(Some(Ok(sample_grid("one"))), None);
+    let editor = app_state_with_focus(Focus::Editor);
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 12)).unwrap();
+    terminal.draw(|frame| data.draw(frame, frame.area(), &editor).unwrap()).unwrap();
+    let results = data.results_title.expect("Results title after draw");
+    let output = data.output_title.expect("Output title after draw");
+    let results_col = find_label_column(terminal.backend().buffer(), results.y, TITLE_RESULTS);
+    let output_col = find_label_column(terminal.backend().buffer(), output.y, "Output");
+    assert!(results.contains(Position::new(results_col, results.y)));
+    assert!(output.contains(Position::new(output_col, output.y)));
+    let extra_column = output.right().saturating_add(2);
+    let action = data.handle_mouse_events(mouse_up(output.x, output.y), &editor).unwrap();
+    assert!(matches!(action, Some(Action::FocusData)));
+    assert!(matches!(data.view, DataPaneView::Output));
+    let action = data.handle_mouse_events(mouse_up(results.x, results.y), &editor).unwrap();
+    assert!(matches!(action, Some(Action::FocusData)));
+    assert!(matches!(data.view, DataPaneView::Results));
+    data.handle_mouse_events(mouse_up(extra_column, results.y), &editor).unwrap();
+    assert!(matches!(data.view, DataPaneView::Results), "row-count extra is not a view target");
+  }
+
+  #[test]
+  fn clicking_a_result_tab_from_editor_selects_it() {
+    let mut data = Data::new();
+    data.set_data_state(Some(Ok(sample_grid("one"))), None);
+    data.set_data_state(Some(Ok(sample_grid("two"))), None);
+    let editor = app_state_with_focus(Focus::Editor);
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 12)).unwrap();
+    terminal.draw(|frame| data.draw(frame, frame.area(), &editor).unwrap()).unwrap();
+    let strip = data.tab_strip.expect("tab strip after draw");
+    let column = find_label_column(terminal.backend().buffer(), strip.y, "Result 1");
+    let action = data.handle_mouse_events(mouse_up(column, strip.y), &editor).unwrap();
+    assert!(matches!(action, Some(Action::FocusData)));
+    assert_eq!(data.selected, 0);
+  }
+
+  #[test]
+  fn result_tab_window_keeps_selected_visible_and_packs_left() {
+    let titles = ["SELECT 1", "SELECT 2", "SELECT 3", "SELECT 4", "SELECT 5"];
+    // Each label is 8 + padding 1 = 9, plus divider 1 except last. Width 28 fits two tabs
+    // plus a right chevron when selected is last: " SELECT 4 SELECT 5 ›" roughly.
+    let (start, end) = result_tab_window(&titles, 4, 28);
+    assert!(start > 0, "oldest tabs should be hidden");
+    assert_eq!(end, 5);
+    assert!(start <= 4 && 4 < end);
+
+    let titles = ["Result 1", "Result 2", "Result 3"];
+    let area = Rect::new(10, 2, 40, 1);
+    let (start, end) = result_tab_window(&titles, 0, 40);
+    assert_eq!((start, end), (0, 3));
+    let visible = &titles[start..end];
+    assert_eq!(result_tab_at(area, visible, 11), Some(0));
+  }
+
+  #[test]
+  fn shifted_window_click_selects_visible_tab_not_index_zero() {
+    let mut data = Data::new();
+    for i in 1..=8 {
+      data.set_tab_sql(Some(&format!("SELECT a_very_long_column_name_{i} FROM t")));
+      data.set_data_state(Some(Ok(sample_grid(&i.to_string()))), None);
+    }
+    let state = app_state_with_focus(Focus::Data);
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(48, 12)).unwrap();
+    terminal.draw(|frame| data.draw(frame, frame.area(), &state).unwrap()).unwrap();
+    assert!(data.tab_start > 0, "narrow pane should hide oldest tabs");
+    assert!(data.left_chevron.is_some());
+    let left = data.left_chevron.expect("left chevron");
+    let revealed = data.tab_start.saturating_sub(1);
+    data.handle_mouse_events(mouse_up(left.x, left.y), &state).unwrap();
+    assert_eq!(data.selected, revealed, "chevron selects the newly revealed tab");
+    terminal.draw(|frame| data.draw(frame, frame.area(), &state).unwrap()).unwrap();
+    let strip = data.tab_strip.expect("tab strip after chevron");
+    let visible = data.visible_tab_titles();
+    if let Some(index) = result_tab_at(strip, &visible, strip.x.saturating_add(1)) {
+      data.handle_mouse_events(mouse_up(strip.x.saturating_add(1), strip.y), &state).unwrap();
+      assert_eq!(data.selected, data.tab_start.saturating_add(index));
+      assert!(data.selected > 0, "click in a shifted strip must not select hidden tab 0");
+    }
+  }
+
+  #[test]
   fn yank_uses_the_selected_tab() {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let mut data = Data::new();
@@ -1739,6 +2039,132 @@ mod tests {
     };
     assert!(yanked.contains("one"), "{yanked}");
     assert!(!yanked.contains("two"), "{yanked}");
+  }
+
+  fn named_grid(values: &[&str]) -> Rows {
+    Rows {
+      headers: vec![
+        Header { name: "n".into(), type_name: "int".into() },
+        Header { name: "v".into(), type_name: "text".into() },
+      ],
+      rows: values
+        .iter()
+        .enumerate()
+        .map(|(i, value)| vec![(i + 1).to_string(), (*value).to_owned()])
+        .collect(),
+      rows_affected: None,
+    }
+  }
+
+  fn find_text_pos(buf: &ratatui::buffer::Buffer, needle: &str) -> (u16, u16) {
+    let width = buf.area.width;
+    let height = buf.area.height;
+    let chars: Vec<String> = needle.chars().map(|c| c.to_string()).collect();
+    let needle_width = chars.len() as u16;
+    if needle_width == 0 || needle_width > width {
+      panic!("cannot search for {needle:?}");
+    }
+    for y in 0..height {
+      for x in 0..=width.saturating_sub(needle_width) {
+        if chars.iter().enumerate().all(|(i, ch)| {
+          buf.cell(Position::new(x + i as u16, y)).is_some_and(|cell| cell.symbol() == ch)
+        }) {
+          return (x, y);
+        }
+      }
+    }
+    let rendered: String = buf.content.iter().map(|cell| cell.symbol()).collect();
+    panic!("text {needle:?} not found: {rendered}");
+  }
+
+  #[test]
+  fn results_grid_shows_row_numbers() {
+    let mut data = Data::new();
+    data.set_data_state(Some(Ok(named_grid(&["alpha", "bravo"]))), None);
+    let state = app_state_with_focus(Focus::Data);
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 16)).unwrap();
+    terminal.draw(|frame| data.draw(frame, frame.area(), &state).unwrap()).unwrap();
+    let rendered: String =
+      terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect();
+    assert!(rendered.contains('#'), "gutter header missing: {rendered}");
+    assert!(rendered.contains("alpha"), "{rendered}");
+    assert!(rendered.contains("bravo"), "{rendered}");
+    let buf = terminal.backend().buffer();
+    let (hash_x, hash_y) = find_text_pos(buf, "#");
+    let (bravo_x, bravo_y) = find_text_pos(buf, "bravo");
+    assert!(bravo_x > hash_x, "data should sit to the right of #");
+    assert!(bravo_y > hash_y, "data rows sit below the header");
+  }
+
+  #[test]
+  fn clicking_a_cell_selects_it_and_y_copies() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut data = Data::new();
+    data.register_action_handler(tx).unwrap();
+    data.set_data_state(Some(Ok(named_grid(&["alpha", "bravo", "charlie"]))), None);
+    let state = app_state_with_focus(Focus::Data);
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 16)).unwrap();
+    terminal.draw(|frame| data.draw(frame, frame.area(), &state).unwrap()).unwrap();
+    let (x, y) = find_text_pos(terminal.backend().buffer(), "bravo");
+    data.handle_mouse_events(mouse_up(x, y), &state).unwrap();
+    data
+      .handle_key_events(
+        KeyEvent::new(crossterm::event::KeyCode::Char('y'), crossterm::event::KeyModifiers::NONE),
+        &state,
+      )
+      .unwrap();
+    assert_eq!(rx.try_recv().unwrap(), Action::CopyData("bravo".into()));
+  }
+
+  #[test]
+  fn clicking_a_cell_from_editor_focuses_data() {
+    let mut data = Data::new();
+    data.set_data_state(Some(Ok(named_grid(&["alpha", "bravo"]))), None);
+    let editor = app_state_with_focus(Focus::Editor);
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 16)).unwrap();
+    terminal.draw(|frame| data.draw(frame, frame.area(), &editor).unwrap()).unwrap();
+    let (x, y) = find_text_pos(terminal.backend().buffer(), "bravo");
+    let action = data.handle_mouse_events(mouse_up(x, y), &editor).unwrap();
+    assert!(matches!(action, Some(Action::FocusData)));
+    assert!(matches!(data.tabs[0].scrollable.get_selection_mode(), Some(SelectionMode::Cell)));
+  }
+
+  #[test]
+  fn clicking_gutter_selects_the_row() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut data = Data::new();
+    data.register_action_handler(tx).unwrap();
+    data.set_data_state(Some(Ok(named_grid(&["alpha", "bravo"]))), None);
+    let state = app_state_with_focus(Focus::Data);
+    let mut terminal = Terminal::new(ratatui::backend::TestBackend::new(80, 16)).unwrap();
+    terminal.draw(|frame| data.draw(frame, frame.area(), &state).unwrap()).unwrap();
+    let buf = terminal.backend().buffer();
+    let (hash_x, _) = find_text_pos(buf, "#");
+    let (_, bravo_y) = find_text_pos(buf, "bravo");
+    data.handle_mouse_events(mouse_up(hash_x, bravo_y), &state).unwrap();
+    assert!(matches!(data.tabs[0].scrollable.get_selection_mode(), Some(SelectionMode::Row)));
+    data
+      .handle_key_events(
+        KeyEvent::new(crossterm::event::KeyCode::Char('y'), crossterm::event::KeyModifiers::NONE),
+        &state,
+      )
+      .unwrap();
+    assert_eq!(rx.try_recv().unwrap(), Action::CopyData("2, bravo".into()));
+  }
+
+  #[test]
+  fn yank_all_omits_row_numbers() {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut data = Data::new();
+    data.register_action_handler(tx).unwrap();
+    data.set_data_state(Some(Ok(named_grid(&["alpha"]))), None);
+    let state = app_state_with_focus(Focus::Data);
+    data.update(Action::YankAll, &state).unwrap();
+    let Action::CopyData(yanked) = rx.try_recv().unwrap() else {
+      panic!("expected CopyData");
+    };
+    assert!(yanked.contains("alpha"), "{yanked}");
+    assert!(!yanked.contains('#'), "{yanked}");
   }
 
   #[test]

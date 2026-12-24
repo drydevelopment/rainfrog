@@ -18,6 +18,7 @@ pub mod keyring;
 pub mod parameters;
 pub mod popups;
 pub mod sql_script;
+pub mod sql_style;
 pub mod theme;
 pub mod tui;
 pub mod ui;
@@ -32,7 +33,8 @@ use std::{
 
 use clap::Parser;
 use cli::{
-  Cli, CliCommand, Driver, connection_cli, extract_driver_from_url, prompt_for_database_selection,
+  Cli, CliCommand, Driver, connection_cli, extract_driver_from_url, match_named_connection,
+  prompt_for_database_selection,
 };
 use color_eyre::eyre::Result;
 use config::{
@@ -115,6 +117,13 @@ fn resolve_driver(args: &mut Cli, config: &Config) -> Result<Driver> {
   }?;
 
   args.connection_url = url;
+
+  if args.connection_name.is_none()
+    && let Some(connection_url) = args.connection_url.as_deref()
+    && let Some(name) = match_named_connection(config, connection_url)
+  {
+    args.connection_name = Some(name);
+  }
 
   Ok(driver)
 }

@@ -461,7 +461,9 @@ Named `[db]` profiles appear as a Connections list at the top of Schema. Enter
 or click a different name reconnects without restarting: Schema reloads, Results
 and Output reset, and Query stays. Passwords come from the keychain; a miss
 opens a hidden Password overlay (optional save). F4 jumps to Connections. Zero
-`[db]` entries hide the band. `--reenter-password` stays CLI-only.
+`[db]` entries hide the band. `--reenter-password` stays CLI-only. Launching with
+`--url` or `DATABASE_URL` that matches a profile (host, port, database, username)
+marks that row as current and uses the profile name in the window title.
 
 From Schema Connections, `n` adds a structured profile, `e` edits it, and `t`
 tests it without switching. Enter still switches. The Connection form writes
@@ -662,9 +664,12 @@ Vim keybindings in rainfrog can be found at [vim.rs](./src/vim.rs).
 | `k`, `↑`   | move selection up by 1        |
 | `g`        | jump to top of list           |
 | `G`        | jump to bottom of list        |
-| `y`        | copy selected query           |
-| `I`        | edit selected query in editor |
+| `y`        | copy selected query (formatted preview) |
+| `I`        | load selected query into the editor     |
+| `Enter`, `F5`, `Ctrl+Enter` | run the selected query    |
 | `D`        | delete all history            |
+
+History is a split pane: timestamps on the left, sqlformat preview of the selected query on the right.
 
 <!-- TOC --><a name="query-favorites"></a>
 #### query favorites
@@ -690,9 +695,13 @@ Vim keybindings in rainfrog can be found at [vim.rs](./src/vim.rs).
 | `P`                       | export selected grid as CSV or JSON (`h` toggles headers) |
 | `o`                       | show the execution Output log  |
 | `r`                       | show the results grid          |
+| click `Results` / `Output` | switch the Data pane view (works from the editor) |
+| click a cell | select that field (`y` copies) |
+| click `#` | select the row |
 | `[`                       | previous result tab            |
 | `]`                       | next result tab                |
 | `x`                       | close current result tab       |
+| `‹` / `›`                 | reveal hidden result tabs when labels overflow |
 | `Shift+c`                 | clear the session Output log   |
 | `j`, `↓`                  | scroll down by 1 row           |
 | `k`, `↑`                  | scroll up by 1 row             |
@@ -726,7 +735,7 @@ omitted keys keep today's colors. there is no in-app picker.
 | `keyword` | magenta | SQL keywords |
 | `string` | cyan | string literals |
 | `number` | light yellow | numbers |
-| `line_number` | yellow | editor gutter |
+| `line_number` | yellow | editor gutter, Results row numbers |
 | `selection` | light blue | visual-line, result row, cell highlight |
 | `statement` | dark gray | current-statement background |
 | `ok` | green | Output success |

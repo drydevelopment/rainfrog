@@ -55,6 +55,7 @@ pub enum Action {
   SubmitEditorQuery,
   SubmitEditorQueryBypassParser,
   SubmitEditorBuffer,
+  SubmitHistoryQuery,
   ExplainEditorQuery,
   ExplainAnalyzeEditorQuery,
   ShowExecuteChooser {
@@ -152,6 +153,7 @@ impl Action {
       Action::SubmitEditorQuery => "Run current",
       Action::SubmitEditorQueryBypassParser => "Run without parser",
       Action::SubmitEditorBuffer => "Run buffer",
+      Action::SubmitHistoryQuery => "Run selected",
       Action::ExplainEditorQuery => "Explain plan",
       Action::ExplainAnalyzeEditorQuery => "Explain analyze",
       Action::FormatQuery => "Format",

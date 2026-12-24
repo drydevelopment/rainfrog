@@ -187,6 +187,7 @@ mod tests {
     let text = body(&palette);
     assert!(text.contains("Run current"), "{text}");
     assert!(text.contains("Run buffer"), "{text}");
+    assert!(text.contains("Run selected"), "{text}");
     assert!(!text.contains("Format"), "{text}");
     assert!(!text.contains("/run"), "filter chrome must not look like vim search: {text}");
   }

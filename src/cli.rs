@@ -5,6 +5,7 @@ use std::{
 
 use clap::Parser;
 use color_eyre::eyre::{self, Result};
+use percent_encoding::percent_decode_str;
 use serde::Deserialize;
 
 use crate::{
@@ -221,6 +222,238 @@ pub fn connection_cli(
       connection_name: Some(name.to_owned()),
     },
   ))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ConnectionUrlParts {
+  driver: Driver,
+  username: Option<String>,
+  host: Option<String>,
+  port: Option<u32>,
+  database: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConnectionMatchLevel {
+  User,
+  HostPortDb,
+}
+
+/// If `url` uniquely matches a `[db]` profile, return that profile name.
+///
+/// Prefers host + port + database + username so two users on the same RDS
+/// stay distinct. Falls back to a unique host + port + database hit when
+/// username is missing or unmatched. Password and query string are ignored.
+pub fn match_named_connection(config: &Config, url: &str) -> Option<String> {
+  let url = url.trim();
+  if url.is_empty() {
+    return None;
+  }
+  let parts = connection_url_parts(url);
+  unique_named_connection(config, url, parts.as_ref(), ConnectionMatchLevel::User).or_else(|| {
+    unique_named_connection(config, url, parts.as_ref(), ConnectionMatchLevel::HostPortDb)
+  })
+}
+
+fn unique_named_connection(
+  config: &Config,
+  url: &str,
+  parts: Option<&ConnectionUrlParts>,
+  level: ConnectionMatchLevel,
+) -> Option<String> {
+  let mut hits: Vec<&String> = config
+    .db
+    .iter()
+    .filter(|(_, conn)| connection_matches_url(conn, url, parts, level))
+    .map(|(name, _)| name)
+    .collect();
+  if hits.len() == 1 { hits.pop().cloned() } else { None }
+}
+
+fn connection_matches_url(
+  conn: &DatabaseConnection,
+  url: &str,
+  url_parts: Option<&ConnectionUrlParts>,
+  level: ConnectionMatchLevel,
+) -> bool {
+  if let ConnectionString::Raw { connection_string } = &conn.connection
+    && connection_string.trim() == url
+  {
+    return true;
+  }
+  match (profile_url_parts(conn), url_parts) {
+    (Some(profile), Some(url_parts)) => parts_match(&profile, url_parts, level),
+    _ => false,
+  }
+}
+
+fn profile_url_parts(conn: &DatabaseConnection) -> Option<ConnectionUrlParts> {
+  match &conn.connection {
+    ConnectionString::Structured { details } => Some(ConnectionUrlParts {
+      driver: conn.driver,
+      username: nonempty(&details.username),
+      host: nonempty(&details.host),
+      port: Some(details.port),
+      database: nonempty(&details.database),
+    }),
+    ConnectionString::Raw { connection_string } => connection_url_parts(connection_string),
+  }
+}
+
+fn parts_match(
+  profile: &ConnectionUrlParts,
+  url: &ConnectionUrlParts,
+  level: ConnectionMatchLevel,
+) -> bool {
+  if profile.driver != url.driver {
+    return false;
+  }
+  let host_ok = match (profile.host.as_deref(), url.host.as_deref()) {
+    (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+    _ => false,
+  };
+  let port_ok = profile.port.is_some() && profile.port == url.port;
+  let database_ok = match (profile.database.as_deref(), url.database.as_deref()) {
+    (Some(a), Some(b)) => a == b,
+    _ => false,
+  };
+  if !host_ok || !port_ok || !database_ok {
+    return false;
+  }
+  match level {
+    ConnectionMatchLevel::HostPortDb => true,
+    ConnectionMatchLevel::User => match (profile.username.as_deref(), url.username.as_deref()) {
+      (Some(a), Some(b)) => a == b,
+      _ => false,
+    },
+  }
+}
+
+fn connection_url_parts(url: &str) -> Option<ConnectionUrlParts> {
+  let url = url.trim();
+  let driver = extract_driver_from_url(url).ok()?;
+  match driver {
+    Driver::Sqlite => {
+      return Some(ConnectionUrlParts {
+        driver,
+        username: None,
+        host: None,
+        port: None,
+        database: Some(url.to_owned()),
+      });
+    },
+    #[cfg(feature = "duckdb")]
+    Driver::DuckDb => {
+      return Some(ConnectionUrlParts {
+        driver,
+        username: None,
+        host: None,
+        port: None,
+        database: Some(url.to_owned()),
+      });
+    },
+    #[cfg(feature = "oracle")]
+    Driver::Oracle if url.to_ascii_lowercase().starts_with("jdbc:oracle:") => {
+      return parse_oracle_jdbc_url(url);
+    },
+    _ => {},
+  }
+
+  let stripped = url.trim_start_matches("jdbc:");
+  let rest = stripped.split_once("://")?.1;
+  let (authority, path) = match rest.split_once('/') {
+    Some((authority, path)) => (authority, Some(path)),
+    None => (rest, None),
+  };
+  let authority = authority.split('?').next().unwrap_or(authority);
+  let (userinfo, hostport) = match authority.rsplit_once('@') {
+    Some((userinfo, hostport)) => (Some(userinfo), hostport),
+    None => (None, authority),
+  };
+  let username = userinfo.and_then(|info| {
+    let name = info.split(':').next().unwrap_or(info);
+    nonempty(&percent_decode(name))
+  });
+  let (host, port) = parse_host_port(hostport)?;
+  let database = path.and_then(|path| {
+    let db = path.split('?').next().unwrap_or(path);
+    let db = db.split('/').next().unwrap_or(db);
+    nonempty(&percent_decode(db))
+  });
+  Some(ConnectionUrlParts {
+    driver,
+    username,
+    host,
+    port: port.or_else(|| default_port(driver)),
+    database,
+  })
+}
+
+fn parse_host_port(hostport: &str) -> Option<(Option<String>, Option<u32>)> {
+  let (host, port) = if let Some(rest) = hostport.strip_prefix('[') {
+    let (host, after) = rest.split_once(']')?;
+    let port = after.strip_prefix(':').filter(|p| !p.is_empty()).and_then(|p| p.parse().ok());
+    (host.to_owned(), port)
+  } else if let Some((host, port)) = hostport.rsplit_once(':')
+    && let Ok(port) = port.parse::<u32>()
+  {
+    (host.to_owned(), Some(port))
+  } else {
+    (hostport.to_owned(), None)
+  };
+  Some((nonempty(&host), port))
+}
+
+fn default_port(driver: Driver) -> Option<u32> {
+  match driver {
+    Driver::Postgres => Some(5432),
+    Driver::MySql => Some(3306),
+    Driver::Sqlite => None,
+    #[cfg(feature = "oracle")]
+    Driver::Oracle => Some(1521),
+    #[cfg(feature = "duckdb")]
+    Driver::DuckDb => None,
+  }
+}
+
+fn nonempty(value: &str) -> Option<String> {
+  let trimmed = value.trim();
+  if trimmed.is_empty() { None } else { Some(trimmed.to_owned()) }
+}
+
+fn percent_decode(value: &str) -> String {
+  percent_decode_str(value).decode_utf8_lossy().into_owned()
+}
+
+#[cfg(feature = "oracle")]
+fn parse_oracle_jdbc_url(url: &str) -> Option<ConnectionUrlParts> {
+  let rest = url.split_once(':')?.1; // oracle:thin:...
+  let rest = rest.split_once(':').map(|(_, rest)| rest).unwrap_or(rest);
+  let rest = rest.strip_prefix("thin:").unwrap_or(rest);
+  let (userinfo, hostpart) = match rest.rsplit_once('@') {
+    Some((userinfo, hostpart)) => (Some(userinfo), hostpart),
+    None => (None, rest),
+  };
+  let username = userinfo.and_then(|info| {
+    let name = info.split('/').next().unwrap_or(info);
+    nonempty(&percent_decode(name))
+  });
+  let hostpart = hostpart.trim_start_matches('/');
+  let (hostport, database) = match hostpart.split_once('/') {
+    Some((hostport, database)) => {
+      let database = database.split('?').next().unwrap_or(database);
+      (hostport, nonempty(&percent_decode(database)))
+    },
+    None => (hostpart.split('?').next().unwrap_or(hostpart), None),
+  };
+  let (host, port) = parse_host_port(hostport)?;
+  Some(ConnectionUrlParts {
+    driver: Driver::Oracle,
+    username,
+    host,
+    port: port.or(Some(1521)),
+    database,
+  })
 }
 
 pub fn prompt_for_database_selection(
@@ -455,5 +688,125 @@ mod tests {
   fn connection_cli_errors_when_structured_password_is_missing() {
     let err = connection_cli(&named_config(), "wastebits-local", None).unwrap_err();
     assert!(err.to_string().contains("Password not in keychain"));
+  }
+
+  fn wastebits_config() -> Config {
+    use crate::config::StructuredConnection;
+    let mut config = Config::default();
+    let insert = |config: &mut Config, name: &str, host: &str, port: u32, username: &str| {
+      config.db.insert(
+        name.to_owned(),
+        DatabaseConnection {
+          driver: Driver::Postgres,
+          connection: ConnectionString::Structured {
+            details: StructuredConnection {
+              host: host.to_owned(),
+              port,
+              database: "wastebits".to_owned(),
+              username: username.to_owned(),
+            },
+          },
+          default: name == "wastebits-local",
+          enable_cleartext_plugin: None,
+        },
+      );
+    };
+    insert(&mut config, "wastebits-local", "localhost", 5433, "postgres");
+    insert(
+      &mut config,
+      "wastebits-admin-prod",
+      "wastebits.cnf7fftxgp3v.us-west-2.rds.amazonaws.com",
+      5432,
+      "wastebits",
+    );
+    insert(
+      &mut config,
+      "wastebits-dyoder-prod",
+      "wastebits.cnf7fftxgp3v.us-west-2.rds.amazonaws.com",
+      5432,
+      "dyoder",
+    );
+    config.db.insert(
+      "raw-sqlite".to_owned(),
+      DatabaseConnection {
+        driver: Driver::Sqlite,
+        connection: ConnectionString::Raw {
+          connection_string: "sqlite:///tmp/app.sqlite".to_owned(),
+        },
+        default: false,
+        enable_cleartext_plugin: None,
+      },
+    );
+    config
+  }
+
+  #[test]
+  fn match_named_connection_selects_local_url() {
+    let config = wastebits_config();
+    assert_eq!(
+      match_named_connection(&config, "postgres://postgres:s3cret@localhost:5433/wastebits")
+        .as_deref(),
+      Some("wastebits-local")
+    );
+    assert_eq!(
+      match_named_connection(
+        &config,
+        "postgresql://postgres:s3cret@localhost:5433/wastebits?sslmode=require"
+      )
+      .as_deref(),
+      Some("wastebits-local")
+    );
+  }
+
+  #[test]
+  fn match_named_connection_distinguishes_users_on_the_same_host() {
+    let config = wastebits_config();
+    let host = "wastebits.cnf7fftxgp3v.us-west-2.rds.amazonaws.com";
+    assert_eq!(
+      match_named_connection(&config, &format!("postgres://wastebits:pw@{host}:5432/wastebits"))
+        .as_deref(),
+      Some("wastebits-admin-prod")
+    );
+    assert_eq!(
+      match_named_connection(&config, &format!("postgres://dyoder:pw@{host}:5432/wastebits"))
+        .as_deref(),
+      Some("wastebits-dyoder-prod")
+    );
+  }
+
+  #[test]
+  fn match_named_connection_falls_back_to_unique_host_port_database() {
+    let config = wastebits_config();
+    assert_eq!(
+      match_named_connection(&config, "postgres://localhost:5433/wastebits").as_deref(),
+      Some("wastebits-local")
+    );
+  }
+
+  #[test]
+  fn match_named_connection_is_none_when_host_port_database_is_ambiguous() {
+    let config = wastebits_config();
+    let host = "wastebits.cnf7fftxgp3v.us-west-2.rds.amazonaws.com";
+    assert_eq!(
+      match_named_connection(&config, &format!("postgres://other@{host}:5432/wastebits")),
+      None
+    );
+    assert_eq!(match_named_connection(&config, &format!("postgres://{host}:5432/wastebits")), None);
+  }
+
+  #[test]
+  fn match_named_connection_matches_raw_sqlite_url() {
+    let config = wastebits_config();
+    assert_eq!(
+      match_named_connection(&config, "sqlite:///tmp/app.sqlite").as_deref(),
+      Some("raw-sqlite")
+    );
+  }
+
+  #[test]
+  fn match_named_connection_ignores_unknown_urls() {
+    let config = wastebits_config();
+    assert_eq!(match_named_connection(&config, "postgres://nobody@localhost:9999/other"), None);
+    assert_eq!(match_named_connection(&config, ""), None);
   }
 }

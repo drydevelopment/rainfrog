@@ -38,6 +38,17 @@ pub fn parse_dialect(raw: &str, driver: Driver) -> Result<sqlformat::Dialect> {
   }
 }
 
+/// Format SQL for a read-only preview. Always uses `sqlformat` (never the
+/// command engine) so callers can stay synchronous.
+pub fn format_preview(sql: &str, cfg: &FormatterConfig, driver: Driver) -> String {
+  if sql.trim().is_empty() {
+    return sql.to_owned();
+  }
+  let dialect = parse_dialect(&cfg.dialect, driver).unwrap_or_else(|_| dialect_from_driver(driver));
+  let options = sqlformat_options(cfg, dialect);
+  sqlformat::format(sql, &sqlformat::QueryParams::None, &options)
+}
+
 pub fn sqlformat_options(
   cfg: &FormatterConfig,
   dialect: sqlformat::Dialect,
@@ -208,6 +219,18 @@ async fn format_via_sqruff(_sql: String, _cfg: FormatterConfig, _driver: Driver)
 #[cfg(test)]
 mod tests {
   use super::*;
+
+  #[test]
+  fn format_preview_uses_sqlformat_even_for_command_engine() {
+    let cfg = FormatterConfig {
+      engine: FormatterEngine::Command,
+      command: "false".to_owned(),
+      uppercase: true,
+      ..FormatterConfig::default()
+    };
+    let formatted = format_preview("select 1", &cfg, Driver::Postgres);
+    assert!(formatted.to_ascii_uppercase().contains("SELECT"), "{formatted}");
+  }
 
   #[test]
   fn query_lines_never_returns_empty() {

@@ -8,6 +8,20 @@ Fork versions are `{upstream}-dry.N` (for example `0.4.7-dry.1`): fork cut `N` o
 
 ## [Unreleased]
 
+### Added
+
+- Results and Output titles are clickable (including from the query editor); the first click on a result tab also selects it.
+- History is a list plus formatted SQL preview. Enter / F5 / Ctrl+Enter runs the selected query; `y` copies and `I` loads the preview into the editor.
+- Click a Results cell to select it (click `#` to select the row); `y` copies. Grids show a 1-based row-number column.
+
+### Changed
+
+- Result-tab strip keeps the selected (usually newest) tab visible and shows overflow chevrons when labels do not fit.
+
+### Fixed
+
+- Connections marks the `[db]` profile that matches `--url` / `DATABASE_URL` instead of highlighting the first row.
+
 ## [0.4.7-dry.7] - 2026-12-23
 
 Seventh drydevelopment cut, based on upstream 0.4.7. Config directory preference, `--version` binary path, and in-app add/edit/test of named connections.
