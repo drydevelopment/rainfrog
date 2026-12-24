@@ -10,17 +10,17 @@ Fork versions are `{upstream}-dry.N` (for example `0.4.7-dry.1`): fork cut `N` o
 
 ### Added
 
-- Results and Output titles are clickable (including from the query editor); the first click on a result tab also selects it.
-- History is a list plus formatted SQL preview. Enter / F5 / Ctrl+Enter runs the selected query; `y` copies and `I` loads the preview into the editor.
-- Click a Results cell to select it (click `#` to select the row); `y` copies. Grids show a 1-based row-number column.
+- Results and Output titles are clickable (including from the query editor); the first click on a result tab also selects it ([#62](https://github.com/drydevelopment/rainfrog/pull/62)).
+- History is a list plus formatted SQL preview. Enter / F5 / Ctrl+Enter runs the selected query; `y` copies and `I` loads the preview into the editor ([#62](https://github.com/drydevelopment/rainfrog/pull/62)).
+- Click a Results cell to select it (click `#` to select the row); `y` copies. Grids show a 1-based row-number column ([#62](https://github.com/drydevelopment/rainfrog/pull/62)).
 
 ### Changed
 
-- Result-tab strip keeps the selected (usually newest) tab visible and shows overflow chevrons when labels do not fit.
+- Result-tab strip keeps the selected (usually newest) tab visible and shows overflow chevrons when labels do not fit ([#62](https://github.com/drydevelopment/rainfrog/pull/62)).
 
 ### Fixed
 
-- Connections marks the `[db]` profile that matches `--url` / `DATABASE_URL` instead of highlighting the first row.
+- Connections marks the `[db]` profile that matches `--url` / `DATABASE_URL` instead of highlighting the first row ([#62](https://github.com/drydevelopment/rainfrog/pull/62)).
 
 ## [0.4.7-dry.7] - 2026-12-23
 
